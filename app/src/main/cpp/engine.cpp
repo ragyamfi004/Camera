@@ -474,18 +474,22 @@ Report Engine::merge() {
   });
   if (!noise.empty()) rep_.noise = percentile(noise, .5f);
   else { // one frame only: judge grain from the quietest areas
-    std::vector<float> d;
-    for (int y = 0; y + 9 < h_; y += std::max(8, h_ / 160))
-      for (int x = 0; x + 9 < w_; x += 12) {
-        double s = 0;
-        for (int j = 0; j < 8; j += 2) for (int i = 0; i < 8; i += 2) {
-          const uint8_t *p = ref.y.row(y + j) + x + i, *q = ref.y.row(y + j + 1) + x + i;
-          float v = (p[0] - p[1] - q[0] + q[1]) * .5f; s += v * v;
+    // Saved photos have soft, blotchy grain, so look at half size as well.
+    auto quiet = [](const Plane<uint8_t> &q) {
+      std::vector<float> d;
+      for (int y = 0; y + 9 < q.h; y += std::max(8, q.h / 160))
+        for (int x = 0; x + 9 < q.w; x += 12) {
+          float s = 0;
+          for (int j = 0; j < 8; j += 2) for (int i = 0; i < 8; i += 2) {
+            const uint8_t *p = q.row(y + j) + x + i, *n = q.row(y + j + 1) + x + i;
+            float v = (p[0] - p[1] - n[0] + n[1]) * .5f; s += v * v;
+          }
+          float mean = q.row(y + 4)[x + 4];
+          if (mean > 8 && mean < 247) d.push_back(std::sqrt(s / 16));
         }
-        float mean = ref.y.row(y + 4)[x + 4];
-        if (mean > 8 && mean < 247) d.push_back((float)std::sqrt(s / 16));
-      }
-    rep_.noise = percentile(d, .15f) * 1.15f;
+      return percentile(d, .2f);
+    };
+    rep_.noise = std::min(12.f, std::max(quiet(ref.y) * 1.15f, quiet(rp[0]) * 2.6f));
   }
   std::vector<float> ws(weight_.d);
   float mid = percentile(ws, .5f);

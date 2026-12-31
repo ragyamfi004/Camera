@@ -75,7 +75,7 @@ class Develop(private val ctx: Context) {
         try {
             Native.addBitmap(e, dec); Native.merge(e)
             val out = if (dec.width == w && dec.height == h) dec else { dec.recycle(); Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) }
-            Native.render(e, settings(0f, .7f, .75f, .7f, look), out, 0, false)
+            Native.render(e, settings(0f, .7f, .6f, .85f, look), out, 0, false)
             val msg = if (blur > 0) person(out, blur) else null
             val uri = save(out); val after = small(out); out.recycle()
             lastNote = "Rescued ${w}x$h in ${SystemClock.elapsedRealtime() - t} ms"

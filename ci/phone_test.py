@@ -63,7 +63,8 @@ for name,mode in (('dim-coffee','Photo mode'),('person','Portrait mode')):
     b=files()
     if not tap('Rescue an old photo',5): continue
     shot('picker-'+name)
-    tap('Show roots',2); tap('Downloads',4); shot('picker2-'+name)
+    if not find('Downloads'): tap('Show roots',2); tap('Downloads',4)
+    shot('picker2-'+name)
     p=[list(map(int,re.findall(r'\d+',n.get('bounds')))) for n in nodes() if 'thumb' in (n.get('resource-id') or '')]
     p=[q for q in p if q[2]-q[0]>40]
     if not p: check(False,'picker shows the sample'); sh('input keyevent 4'); sh('input keyevent 4'); continue
