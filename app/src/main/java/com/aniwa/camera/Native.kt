@@ -18,5 +18,5 @@ object Native {
     external fun softness(h: Long): Float
     external fun plain(h: Long, bmp: Bitmap, rot: Int, mirror: Boolean)
     external fun render(h: Long, settings: FloatArray, bmp: Bitmap, rot: Int, mirror: Boolean)
-    external fun portrait(bmp: Bitmap, mask: ByteArray, mw: Int, mh: Int, strength: Float)
+    external fun portrait(bmp: Bitmap, mask: ByteArray, mw: Int, mh: Int, strength: Float, light: Int, faceX: Float, faceY: Float, faceR: Float)
 }

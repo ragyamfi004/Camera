@@ -57,6 +57,7 @@ class MainActivity : Activity(), Cam.Listener, TextureView.SurfaceTextureListene
     private var mode = Mode.PHOTO
     private var look = Look.CLEAR
     private var blur = 1f
+    private var light = Light.STUDIO
     private var delay = 0
     private var upright = 0
     private var photo: Photo? = null
@@ -220,8 +221,12 @@ class MainActivity : Activity(), Cam.Listener, TextureView.SurfaceTextureListene
         gravity = Gravity.CENTER; setPadding(dp(16), 0, dp(16), 0); background = touchable(if (on) Ink.WATER else Ink.CARD, dp(18).toFloat()); isSelected = on; setOnClickListener { f() }
     }
 
+    private fun faceLight() = if (prefs.getBoolean("facelight", true)) Light.NATURAL else Light.NONE
+
     private fun fillTray() {
+        val old = tray.findViewWithTag<View>("lights")?.scrollX ?: 0
         tray.removeAllViews()
+        tray.layoutParams = tray.layoutParams.apply { height = dp(if (mode == Mode.PORTRAIT) 100 else 56) }
         if (mode == Mode.VIDEO) return
         val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), 0, dp(14), 0) }
         fun add(v: View, w: Int = WRAP_CONTENT, weight: Float = 0f) = line.addView(v, LinearLayout.LayoutParams(w, dp(36), weight).apply { rightMargin = dp(8) })
@@ -267,7 +272,11 @@ class MainActivity : Activity(), Cam.Listener, TextureView.SurfaceTextureListene
         if (mode == Mode.PORTRAIT) {
             add(Label(this, "Blur", 13f, Ink.DIM).apply { gravity = Gravity.CENTER })
             add(SeekBar(this).apply { max = 100; progress = ((blur - .3f) / 1.5f * 100).toInt(); contentDescription = "Background blur"; progressTintList = android.content.res.ColorStateList.valueOf(Ink.WATER); thumbTintList = android.content.res.ColorStateList.valueOf(Ink.TEXT); setOnSeekBarChangeListener(slide { blur = .3f + it / 100f * 1.5f }) }, 0, 1f)
-            tray.addView(line, box(MATCH_PARENT, MATCH_PARENT)); return
+            val lights = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), 0, dp(6), 0) }
+            for (k in listOf(Light.STUDIO, Light.NATURAL, Light.SIDE, Light.STAGE, Light.GOLDEN, Light.NONE))
+                lights.addView(chip(k.label, k == light) { light = k; fillTray() }, LinearLayout.LayoutParams(WRAP_CONTENT, dp(36)).apply { rightMargin = dp(8) })
+            val roll = HorizontalScrollView(this).apply { tag = "lights"; isHorizontalScrollBarEnabled = false; addView(lights, FrameLayout.LayoutParams(WRAP_CONTENT, MATCH_PARENT)); post { scrollX = old } }
+            tray.addView(roll, box(MATCH_PARENT, dp(52), Gravity.TOP)); tray.addView(line, box(MATCH_PARENT, dp(46), Gravity.BOTTOM)); return
         }
         for (k in Look.entries) add(chip(k.label, k == look) { look = k; prefs.edit().putString("look", k.name).apply(); fillTray() })
         tray.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(line, FrameLayout.LayoutParams(WRAP_CONTENT, MATCH_PARENT)) }, box(MATCH_PARENT, MATCH_PARENT))
@@ -332,9 +341,9 @@ class MainActivity : Activity(), Cam.Listener, TextureView.SurfaceTextureListene
     private fun idle() { clearing = false; shutter.state = if (mode == Mode.VIDEO) Shutter.State.VIDEO else Shutter.State.READY; if (tip.text.startsWith("Focus") || tip.text.startsWith("Hold") || tip.text.startsWith("You can") || tip.text.startsWith("Rescuing")) tip.visibility = View.GONE }
 
     override fun shot(s: Shot) {
-        clearing = true; val lk = look.takeIf { s.mode == Mode.PHOTO || s.mode == Mode.NIGHT } ?: Look.CLEAR; val bl = blur
+        clearing = true; val lk = look.takeIf { s.mode == Mode.PHOTO || s.mode == Mode.NIGHT } ?: Look.CLEAR; val bl = blur; val li = if (s.mode == Mode.PORTRAIT) light else if (s.mode == Mode.PRO) Light.NONE else faceLight()
         work.execute {
-            val r = runCatching { dev.shot(s, lk, bl) }
+            val r = runCatching { dev.shot(s, lk, bl, li) }
             ui.post { finished(r, false) }
         }
     }
@@ -434,8 +443,8 @@ class MainActivity : Activity(), Cam.Listener, TextureView.SurfaceTextureListene
 
     private fun rescue(u: Uri) {
         if (locked()) return
-        clearing = true; shutter.state = Shutter.State.CLEARING; say("Rescuing your photo", 0); val lk = look; val bl = if (mode == Mode.PORTRAIT) blur else 0f
-        work.execute { val r = runCatching { dev.rescue(u, lk, bl) }; ui.post { finished(r, true) } }
+        clearing = true; shutter.state = Shutter.State.CLEARING; say("Rescuing your photo", 0); val lk = look; val bl = if (mode == Mode.PORTRAIT) blur else 0f; val li = if (mode == Mode.PORTRAIT) light else faceLight()
+        work.execute { val r = runCatching { dev.rescue(u, lk, bl, li) }; ui.post { finished(r, true) } }
     }
 
     private fun incoming(i: Intent?) {
@@ -467,6 +476,7 @@ class MainActivity : Activity(), Cam.Listener, TextureView.SurfaceTextureListene
             r.addView(x, row(0, WRAP_CONTENT, 1f)); r.addView(s); r.setOnClickListener { s.toggle() }; b.addView(r)
         }
         toggle("Crystal clear", "Undo the softness of the lens. Turn off for a softer look", "crystal", true)
+        toggle("Light on faces", "Adds a gentle natural light when there is a face in the photo", "facelight", true)
         toggle("Grid and level", "Lines that help you keep the photo straight", "grid", false) { over.grid = it }
         toggle("Shutter sound", "A click when the burst starts", "sound", true)
         toggle("Mirror selfies", "Save selfies the way you see them on screen", "mirror", true)

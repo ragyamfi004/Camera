@@ -860,7 +860,7 @@ void Engine::render(const Settings &s, uint8_t *rgba, int stride, int rotation, 
   });
 }
 
-void portrait(uint8_t *rgba, int stride, int w, int h, const uint8_t *mask, int mw, int mh, float strength) {
+void portrait(uint8_t *rgba, int stride, int w, int h, const uint8_t *mask, int mw, int mh, float strength, int light, Face face) {
   const int S = 4, sw = std::max(1, w / S), sh = std::max(1, h / S);
   Plane<uint8_t> m0(mw, mh);
   memcpy(m0.d.data(), mask, (size_t)mw * mh);
@@ -893,6 +893,45 @@ void portrait(uint8_t *rgba, int stride, int w, int h, const uint8_t *mask, int 
     box(gg, r); box(gp, r);
     for (size_t i = 0; i < g.d.size(); i++) p.d[i] = smooth(.25f, .75f, gg.d[i] * g.d[i] + gp.d[i]);
   }
+  // Work out the light: G brightens the person, bg the background.
+  Plane<float> G(sw, sh);
+  std::fill(G.d.begin(), G.d.end(), 1.f);
+  float bg = 1, warm[3] = {1, 1, 1};
+  if (light != NONE) {
+    if (face.r <= 0) { // no face found: assume the head is at the top of the person
+      int top = -1; double sx = 0, n = 0;
+      for (int y = 0; y < sh && (top < 0 || y < top + sh / 6); y++) for (int x = 0; x < sw; x++) if (p.row(y)[x] > .6f) { if (top < 0) top = y; sx += x; n++; }
+      if (n > 0) { face.x = (float)(sx / n) * S; face.r = h * .11f; face.y = top * S + face.r; }
+    }
+    const float fx = face.x / S, fy = face.y / S, fr = std::max(4.f, face.r / S);
+    Plane<float> lf(sw, sh), ma = p; std::vector<float> inside;
+    for (size_t i = 0; i < g.d.size(); i++) lf.d[i] = g.d[i] * p.d[i];
+    int r = std::max(2, (int)(fr * .35f));
+    box(lf, r); box(lf, r); box(ma, r); box(ma, r);
+    for (size_t i = 0; i < g.d.size(); i++) { lf.d[i] = ma.d[i] > .02f ? lf.d[i] / ma.d[i] : 0; }
+    for (int y = std::max(0, (int)(fy - fr)); y < std::min((float)sh, fy + fr); y++) for (int x = std::max(0, (int)(fx - fr * .8f)); x < std::min((float)sw, fx + fr * .8f); x++) if (p.row(y)[x] > .6f) inside.push_back(lf.row(y)[x]);
+    const float M = std::max(.03f, percentile(inside, .6f)); // the face's own brightness is the guide, never a fixed one
+    parallel(sh, 16, [&](int a, int b) {
+      for (int y = a; y < b; y++) for (int x = 0; x < sw; x++) {
+        float dx = (x - fx) / fr, dy = (y - fy) / fr, key = std::exp(-(dx * dx + dy * dy * .7f) / 5.f);
+        float side = clampf(-dx / 1.6f - dy * .15f, -1, 1), l = std::max(.02f, lf.row(y)[x]);
+        float close = std::exp(-(dx * dx + dy * dy * .7f) / 9.f);
+        auto fill = [&](float e) { return 1 + (clampf(std::pow(M / l, e), .92f, 1.6f) - 1) * close; }; // open shadows on the face only
+        float v = 1;
+        switch (light) {
+          case NATURAL: v = fill(.45f) * (1.04f + .22f * key) * (1 + .09f * side); break;
+          case STUDIO: v = fill(.7f) * (.92f + .62f * key) * (1 + .12f * side); break;
+          case SIDE: v = (.95f + .35f * key) * (side > 0 ? 1 + .35f * side : 1 + .6f * side); break;
+          case STAGE: v = fill(.4f) * (.62f + .85f * key) * (1 + .18f * side); break;
+          case GOLDEN: v = fill(.35f) * (1.02f + .24f * key) * (1 + .22f * side); break;
+        }
+        G.row(y)[x] = v;
+      }
+    });
+    box(G, std::max(1, r / 2));
+    bg = light == NATURAL ? 1.03f : light == STUDIO ? .55f : light == SIDE ? .42f : light == STAGE ? .012f : 1.f;
+    if (light == GOLDEN) { warm[0] = 1.13f; warm[1] = 1.01f; warm[2] = .80f; }
+  }
   // Blur the background only, so the person's colours never leak into it.
   for (int y = 0; y < sh; y++) for (int x = 0; x < sw; x++) {
     float q = 1 - p.row(y)[x]; q = q * q + 1e-4f;
@@ -900,7 +939,8 @@ void portrait(uint8_t *rgba, int stride, int w, int h, const uint8_t *mask, int 
     wt.row(y)[x] = q * boost;
     for (auto &k : c) k.row(y)[x] *= q * boost;
   }
-  int R = std::max(1, (int)std::lround(std::min(sw, sh) * .028f * strength));
+  const bool blurred = strength > .01f;
+  int R = blurred ? std::max(1, (int)std::lround(std::min(sw, sh) * .028f * strength)) : 0;
   std::vector<int> half_(2 * R + 1);
   for (int j = -R; j <= R; j++) half_[j + R] = (int)std::sqrt((float)R * R - j * j + .5f);
   auto disc = [&](Plane<float> &q) { // round lens-like blur using row totals
@@ -915,15 +955,22 @@ void portrait(uint8_t *rgba, int stride, int w, int h, const uint8_t *mask, int 
     });
     q = std::move(t);
   };
-  for (auto &k : c) disc(k);
-  disc(wt);
+  if (blurred) { for (auto &k : c) disc(k); disc(wt); }
   parallel(h, 16, [&](int a, int b) {
     for (int y = a; y < b; y++) for (int x = 0; x < w; x++) {
       float X = (x + .5f) / S - .5f, Y = (y + .5f) / S - .5f, k = bilinear(p, X, Y);
-      if (k > .995f) continue;
-      float n = std::max(1e-9f, bilinear(wt, X, Y));
+      if (k > .995f && light == NONE) continue;
+      float n = blurred && k <= .995f ? std::max(1e-9f, bilinear(wt, X, Y)) : 1, on = light == NONE ? 1 : bilinear(G, X, Y);
       uint8_t *o = rgba + (size_t)y * stride + x * 4;
-      for (int q = 0; q < 3; q++) o[q] = to8(o[q] * k + 255 * std::sqrt(std::max(0.f, bilinear(c[q], X, Y) / n)) * (1 - k));
+      float v[3], top = 0;
+      for (int q = 0; q < 3; q++) { // light adds up in squared (about linear) values
+        float f = o[q] / 255.f, back = blurred && k <= .995f ? std::max(0.f, bilinear(c[q], X, Y) / n) : f * f;
+        v[q] = std::sqrt((f * f * on * k + back * bg * (1 - k)) * warm[q]);
+        if (light == NONE) v[q] = f * k + std::sqrt(back) * (1 - k);
+        top = std::max(top, v[q]);
+      }
+      if (light != NONE && top > .86f) { float t = .86f + .14f * std::tanh((top - .86f) / .14f), z = t / top; for (float &q : v) q *= z; } // no burnt skin
+      for (int q = 0; q < 3; q++) o[q] = to8(v[q] * 255);
     }
   });
 }

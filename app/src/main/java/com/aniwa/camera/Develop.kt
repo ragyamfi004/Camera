@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.*
 import android.media.ExifInterface
+import android.media.FaceDetector
 import android.net.Uri
 import android.os.Environment
 import android.os.SystemClock
@@ -30,6 +31,9 @@ enum class Look(val label: String, val warmth: Float, val contrast: Float, val c
     MONO("Mono", 0f, .45f, 0f, 0f, 1f)
 }
 
+/** Same order as in engine.h. */
+enum class Light(val label: String) { NONE("No light"), NATURAL("Natural light"), STUDIO("Studio"), SIDE("Side light"), STAGE("Stage"), GOLDEN("Golden hour") }
+
 /** [after] and [before] are small copies for the screen. Full detail stays in [uri] and [beforeFile]. */
 class Photo(val uri: Uri, val after: Bitmap, val before: Bitmap, val beforeFile: File, val w: Int, val h: Int, val message: String?)
 
@@ -40,7 +44,8 @@ class Develop(private val ctx: Context) {
     private fun settings(night: Float, hdr: Float, clarity: Float, clean: Float, look: Look, crystal: Float) =
         floatArrayOf(night, hdr, clarity, clean, .5f + look.colour, look.warmth, look.contrast, look.fade, look.mono, if (ctx.getSharedPreferences("ui", 0).getBoolean("crystal", true)) crystal else 0f)
 
-    fun shot(s: Shot, look: Look, blur: Float): Photo {
+    fun shot(s: Shot, look: Look, blur: Float, light: Light): Photo {
+        lit = "none"
         val t = SystemClock.elapsedRealtime()
         try {
             val r = Native.merge(s.engine)
@@ -58,15 +63,16 @@ class Develop(private val ctx: Context) {
             val lens = Native.softness(s.engine)
             Native.free(s.engine)
             val t2 = SystemClock.elapsedRealtime()
-            val msg = if (soft) person(bmp, blur) else null
+            val msg = if (soft) person(bmp, blur, light, false) else if (light != Light.NONE) person(bmp, 0f, light, true) else null
             val uri = save(bmp)
             val after = small(bmp); val w = bmp.width; val h = bmp.height; bmp.recycle()
-            lastNote = "${s.note}\nMerged ${r[2].toInt()} of ${r[0].toInt()}, grain ${"%.1f".format(r[3])} to ${"%.1f".format(r[4])}, match ${(r[5] * 100).toInt()}%, sharpness ${r[6].toInt()}, lens blur ${"%.2f".format(lens)} px, saved ${w}x$h\nMerge ${t1 - t} ms, finish ${t2 - t1} ms, total ${SystemClock.elapsedRealtime() - t} ms"
+            lastNote = "${s.note}\nMerged ${r[2].toInt()} of ${r[0].toInt()}, grain ${"%.1f".format(r[3])} to ${"%.1f".format(r[4])}, match ${(r[5] * 100).toInt()}%, sharpness ${r[6].toInt()}, lens blur ${"%.2f".format(lens)} px, saved ${w}x$h, light: $lit\nMerge ${t1 - t} ms, finish ${t2 - t1} ms, total ${SystemClock.elapsedRealtime() - t} ms"
             return Photo(uri, after, before, file, w, h, msg)
         } catch (e: Throwable) { runCatching { Native.free(s.engine) }; throw e }
     }
 
-    fun rescue(src: Uri, look: Look, blur: Float): Photo {
+    fun rescue(src: Uri, look: Look, blur: Float, light: Light): Photo {
+        lit = "none"
         val t = SystemClock.elapsedRealtime()
         val dec = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ctx.contentResolver, src)) { d, info, _ ->
             d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE; d.isMutableRequired = true
@@ -84,24 +90,41 @@ class Develop(private val ctx: Context) {
             val w2 = Native.width(e); val h2 = Native.height(e)
             val out = if (dec.width == w2 && dec.height == h2) dec else { dec.recycle(); Bitmap.createBitmap(w2, h2, Bitmap.Config.ARGB_8888) }
             Native.render(e, settings(0f, .7f, .6f, .85f, look, .85f), out, 0, false)
-            val msg = if (blur > 0) person(out, blur) else null
+            val msg = if (blur > 0) person(out, blur, light, false) else if (light != Light.NONE) person(out, 0f, light, true) else null
             val uri = save(out); val after = small(out); out.recycle()
-            lastNote = "Rescued ${w}x$h to ${w2}x$h2 in ${SystemClock.elapsedRealtime() - t} ms"
+            lastNote = "Rescued ${w}x$h to ${w2}x$h2 in ${SystemClock.elapsedRealtime() - t} ms, light: $lit"
             return Photo(uri, after, before, file, w2, h2, msg)
         } finally { Native.free(e) }
     }
 
-    private fun person(bmp: Bitmap, blur: Float): String? = try {
-        val k = 512f / max(bmp.width, bmp.height)
-        val s = Bitmap.createScaledBitmap(bmp, (bmp.width * k).toInt(), (bmp.height * k).toInt(), true)
-        val c = Segmentation.getClient(SelfieSegmenterOptions.Builder().setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE).build())
-        val m = Tasks.await(c.process(InputImage.fromBitmap(s, 0)), 20, TimeUnit.SECONDS)
-        val f = m.buffer.apply { rewind() }; val out = ByteArray(m.width * m.height); var sum = 0f
-        for (i in out.indices) { val v = f.float; sum += v; out[i] = (v * 255).toInt().toByte() }
-        c.close()
-        if (sum / out.size < .02f) "I couldn't find a person, so the background stays sharp."
-        else { Native.portrait(bmp, out, m.width, m.height, blur); null }
-    } catch (e: Exception) { Log.w("Aniwa", "portrait", e); "Background blur didn't work on this photo, so I saved it sharp." }
+    /** Android's own face finder: works offline. Returns centre x, centre y and half height, in pixels. */
+    private fun face(bmp: Bitmap): FloatArray? = runCatching {
+        val k = 640f / max(bmp.width, bmp.height)
+        val s = Bitmap.createScaledBitmap(bmp, (bmp.width * k).toInt() and 1.inv(), (bmp.height * k).toInt(), true)
+        val c = s.copy(Bitmap.Config.RGB_565, false); val f = arrayOfNulls<FaceDetector.Face>(5)
+        val n = FaceDetector(c.width, c.height, 5).findFaces(c, f)
+        val big = f.take(n).filterNotNull().filter { it.confidence() > .4f }.maxByOrNull { it.eyesDistance() } ?: return null
+        val m = PointF(); big.getMidPoint(m); val e = big.eyesDistance() / k
+        floatArrayOf(m.x / k, m.y / k + e * .45f, e * 1.75f)
+    }.getOrNull()
+
+    /** Portrait blur and light. With [quiet], a photo without a face is simply left as it is. */
+    private fun person(bmp: Bitmap, blur: Float, light: Light, quiet: Boolean): String? = try {
+        val face = face(bmp)
+        if (quiet && face == null) null
+        else {
+            val k = 512f / max(bmp.width, bmp.height)
+            val s = Bitmap.createScaledBitmap(bmp, (bmp.width * k).toInt(), (bmp.height * k).toInt(), true)
+            val c = Segmentation.getClient(SelfieSegmenterOptions.Builder().setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE).build())
+            val m = Tasks.await(c.process(InputImage.fromBitmap(s, 0)), 20, TimeUnit.SECONDS)
+            val f = m.buffer.apply { rewind() }; val out = ByteArray(m.width * m.height); var sum = 0f
+            for (i in out.indices) { val v = f.float; sum += v; out[i] = (v * 255).toInt().toByte() }
+            c.close()
+            if (sum / out.size < .02f) { if (quiet) null else "I couldn't find a person, so I left the light and background alone." }
+            else { Native.portrait(bmp, out, m.width, m.height, blur, light.ordinal, face?.get(0) ?: -1f, face?.get(1) ?: -1f, face?.get(2) ?: 0f); lit = "${light.label}, face ${if (face != null) "found" else "guessed"}"; null }
+        }
+    } catch (e: Exception) { Log.w("Aniwa", "portrait", e); if (quiet) null else "The portrait effect didn't work on this photo, so I saved it sharp." }
+    private var lit = "none"
 
     /** The untouched shot at full size, so zooming in compares real detail with real detail. */
     private fun keep(b: Bitmap): File {

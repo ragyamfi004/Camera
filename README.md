@@ -10,16 +10,16 @@ Press the shutter once and Aniwa locks focus, takes up to eight quick frames, ke
 | --- | --- |
 | Photo | Up to 8 frames merged, with automatic HDR and automatic night |
 | Night | Up to 10 longer frames for dark places |
-| Portrait | Finds the person and blurs the background, on the phone itself |
+| Portrait | Blurs the background and adds studio, natural, side, stage or golden light, on the phone itself |
 | Video | Up to 1080p at 30 frames a second |
 | Pro | ISO, shutter, focus, white balance and brightness |
 | Rescue | Improves a photo already in the gallery |
 
-Six looks, before and after comparison, grid and level, timer, and a camera checker that shows what the phone allows. No ads, no account, no internet permission.
+4K photos, six looks, before and after comparison with full-detail zoom, grid and level, timer, and a camera checker that shows what the phone allows. No ads, no account, no internet permission.
 
 ## How it is built
 
-- `app/src/main/cpp/engine.cpp`: the photo engine in C++. Sharp frame selection, tile-based alignment, motion-aware merging, grain removal, local tone mapping and sharpening.
+- `app/src/main/cpp/engine.cpp`: the photo engine in C++. Sharp frame selection, tile-based alignment, motion-aware merging, grain removal, local tone mapping, lens-blur removal (measured from each photo) and relighting that leaves skin colour alone.
 - `Cam.kt`: Camera2 control. It steps down to simpler capture methods when a phone refuses the best one.
 - `Develop.kt`: turns a burst into a saved photo.
 - `MainActivity.kt`, `Views.kt`: the screens, drawn without extra UI libraries to stay small.

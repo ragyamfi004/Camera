@@ -73,8 +73,13 @@ private:
   Report rep_;
 };
 
-// Background blur. mask is 0..255 (255 = person), any size.
-void portrait(uint8_t *rgba, int stride, int w, int h, const uint8_t *mask, int mw, int mh, float strength);
+// Light placed after the photo is taken. It only makes light stronger or weaker, the same for
+// red, green and blue, so skin keeps its own colour. Golden is the one warm light.
+enum Light { NONE, NATURAL, STUDIO, SIDE, STAGE, GOLDEN };
+struct Face { float x = -1, y = -1, r = 0; }; // centre and half height, in pixels. r = 0: unknown
+
+// Background blur and light. mask is 0..255 (255 = person), any size.
+void portrait(uint8_t *rgba, int stride, int w, int h, const uint8_t *mask, int mw, int mh, float strength, int light = NONE, Face face = {});
 // Sharpness of a picture, comparable between pictures of the same scene.
 float sharpness(const Plane<uint8_t> &y);
 

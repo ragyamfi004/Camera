@@ -45,7 +45,7 @@ if tap('Last photo',2.5): shot('compare'); check(find('Before and after') is not
 if tap('Vivid'): photo('vivid')
 tap('Clear')
 if tap('Night mode',3): shot('night'); photo('night',150)
-if tap('Portrait mode',3): shot('portrait'); photo('portrait',150); shot('portrait-after')
+if tap('Portrait mode',3): shot('portrait'); tap('Stage'); photo('portrait',150); tap('Studio'); shot('portrait-after')
 if tap('Pro mode',3): shot('pro'); photo('pro')
 if tap('Photo mode',3): tap('Zoom 2'); photo('zoom'); tap('Zoom 1')
 if tap('Switch camera',5): shot('selfie'); photo('selfie'); tap('Switch camera',5)

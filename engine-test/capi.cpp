@@ -14,5 +14,5 @@ void eng_enlarge(Engine *e, int n) { e->enlarge(n); }
 int eng_w(Engine *e) { return e->width(); }
 int eng_h(Engine *e) { return e->height(); }
 float eng_soft(Engine *e) { return e->report().softness; }
-void eng_portrait(uint8_t *p, int stride, int w, int h, const uint8_t *m, int mw, int mh, float s) { portrait(p, stride, w, h, m, mw, mh, s); }
+void eng_portrait(uint8_t *p, int stride, int w, int h, const uint8_t *m, int mw, int mh, float s, int light, float fx, float fy, float fr) { portrait(p, stride, w, h, m, mw, mh, s, light, Face{fx, fy, fr}); }
 }

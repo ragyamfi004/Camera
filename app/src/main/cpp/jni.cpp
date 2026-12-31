@@ -55,8 +55,8 @@ FN(void, render)(JNIEnv *env, jobject, jlong h, jfloatArray set, jobject bmp, ji
   Settings q; q.night = s[0]; q.hdr = s[1]; q.clarity = s[2]; q.clean = s[3]; q.colour = s[4]; q.warmth = s[5]; q.contrast = s[6]; q.fade = s[7]; q.mono = s[8]; q.crystal = s[9];
   Pixels p(env, bmp); if (p.p && fits(E(h), p.info, rot)) guard(env, [&] { E(h)->render(q, p.p, p.info.stride, rot, mir); });
 }
-FN(void, portrait)(JNIEnv *env, jobject, jobject bmp, jbyteArray mask, jint mw, jint mh, jfloat strength) {
+FN(void, portrait)(JNIEnv *env, jobject, jobject bmp, jbyteArray mask, jint mw, jint mh, jfloat strength, jint light, jfloat fx, jfloat fy, jfloat fr) {
   if (env->GetArrayLength(mask) < mw * mh) return;
   std::vector<uint8_t> m((size_t)mw * mh); env->GetByteArrayRegion(mask, 0, mw * mh, (jbyte *)m.data());
-  Pixels p(env, bmp); if (p.p) guard(env, [&] { portrait(p.p, p.info.stride, p.info.width, p.info.height, m.data(), mw, mh, strength); });
+  Pixels p(env, bmp); if (p.p) guard(env, [&] { portrait(p.p, p.info.stride, p.info.width, p.info.height, m.data(), mw, mh, strength, light, Face{fx, fy, fr}); });
 }
