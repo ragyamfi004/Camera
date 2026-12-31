@@ -57,15 +57,18 @@ if tap('Settings',2):
 for name,mode in (('dim-coffee','Photo mode'),('person','Portrait mode')):
     tap(mode,3); f=f'{name}.jpg'
     adb('push',f'ci/samples/{f}',f'/sdcard/Pictures/{f}'); sh(f'am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Pictures/{f}'); time.sleep(3)
-    q=sh('content query --uri content://media/external/images/media --projection _id:_display_name')
-    i=re.search(r'_id=(\d+), _display_name='+re.escape(f),q)
-    if not i: check(False,f'{f} found'); print(q[-600:]); continue
-    b=files(); sh(f'am start -a android.intent.action.SEND -t image/jpeg --grant-read-uri-permission --eu android.intent.extra.STREAM content://media/external/images/media/{i[1]} -n {PKG}/.MainActivity')
+    b=files()
+    if not tap('Rescue an old photo',5): continue
+    shot('picker-'+name)
+    if not find(f): # not in "recent": open the side menu and look in Images
+        tap('Show roots',2); tap('Images',3); tap('Pictures',3); shot('picker2-'+name)
+    if not tap(f,1): sh('input keyevent 4'); continue
     t=time.time()
     while time.time()-t<60 and not files()-b: time.sleep(1)
     check(len(files()-b)==1,f'rescue {name}: improved and saved'); time.sleep(4); shot('rescue-'+name)
+    check(find('Before and after') is not None,f'rescue {name}: shows before and after')
     for n in files()-b: adb('pull','/sdcard/DCIM/Aniwa/'+n,str(OUT/f'rescue-{name}.jpg'))
-    sh('input keyevent 4'); time.sleep(1)
+    tap('Back to camera',2)
 tap('Photo mode',3)
 sh('input keyevent 3'); time.sleep(2); sh(f'am start -n {PKG}/.MainActivity'); time.sleep(5); photo('reopen')
 for _ in range(3): sh('input keyevent 3'); time.sleep(.6); sh(f'am start -n {PKG}/.MainActivity'); time.sleep(.6)
