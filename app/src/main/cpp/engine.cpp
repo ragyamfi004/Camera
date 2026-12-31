@@ -11,7 +11,7 @@ namespace aniwa {
 namespace {
 
 constexpr int kSteps = 10;     // of lens-blur removal
-constexpr float kGate = .7f;   // wiggles smaller than this many grains are left alone
+constexpr float kGate = .9f;   // wiggles smaller than this many grains are left alone
 constexpr float kScale = 256.f; // merged planes hold value * 256
 
 inline float clampf(float v, float a, float b) { return v < a ? a : v > b ? b : v; }
@@ -682,8 +682,8 @@ void Engine::render(const Settings &s, uint8_t *rgba, int stride, int rotation, 
   };
   float res = rep_.residual;
   if (clean > 0 && res > .3f) {
-    if (res * clean > 1.1f) { Plane<uint16_t> t(W, H); smoothLuma(my_, t, 2, (1.7f - .5f * s.crystal) * clean); smoothLuma(t, den, 1, (1.6f - .3f * s.crystal) * clean); }
-    else smoothLuma(my_, den, 1, (2.f - .7f * s.crystal) * clean);
+    if (res * clean > 1.1f) { Plane<uint16_t> t(W, H); smoothLuma(my_, t, 2, (1.7f + .3f * s.crystal) * clean); smoothLuma(t, den, 1, (1.6f + .4f * s.crystal) * clean); }
+    else smoothLuma(my_, den, 1, (2.f + .6f * s.crystal) * clean);
   } else den.d = my_.d;
 
   // 1b. Undo the softness of the lens, measured from this very photo.
@@ -747,7 +747,7 @@ void Engine::render(const Settings &s, uint8_t *rgba, int stride, int rotation, 
     int R = std::max(3, std::min(sw, sh) / 14);
     Plane<float> t(sw, sh);
     parallel(sh, 16, [&](int a, int b) { for (int y = a; y < b; y++) for (int x = 0; x < sw; x++) { float m = 1; for (int i = -R; i <= R; i += 2) m = std::min(m, I.at(x + i, y)); t.row(y)[x] = m; } });
-    parallel(sh, 16, [&](int a, int b) { for (int y = a; y < b; y++) for (int x = 0; x < sw; x++) { float m = 1; for (int j = -R; j <= R; j += 2) m = std::min(m, t.at(x, y + j)); veil.row(y)[x] = std::min(.12f, m * .5f) * s.crystal; } });
+    parallel(sh, 16, [&](int a, int b) { for (int y = a; y < b; y++) for (int x = 0; x < sw; x++) { float m = 1; for (int j = -R; j <= R; j += 2) m = std::min(m, t.at(x, y + j)); veil.row(y)[x] = std::min(.11f, m * .45f) * s.crystal; } });
     box(veil, R); box(veil, R);
   }
   for (size_t i = 0; i < I.d.size(); i++) hist[clampi((int)((I.d[i] - veil.d[i]) / (1 - veil.d[i]) * 1023), 0, 1023)]++;
