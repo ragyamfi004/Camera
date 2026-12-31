@@ -10,8 +10,8 @@ android {
         applicationId = "com.aniwa.camera"
         minSdk = 29
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "2.0"
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_static" } }
     }
     // One small file per kind of phone. x86_64 is only for the virtual test phone.

@@ -35,6 +35,7 @@ struct Settings {
   float contrast = 0;     // -1..1 extra look contrast
   float fade = 0;         // 0..1 lifted blacks
   float mono = 0;         // 0..1
+  float crystal = 0;      // 0..1 undo lens softness and lift the milky veil of a cheap lens
 };
 
 struct Report {
@@ -43,6 +44,7 @@ struct Report {
   float residual = 0;     // grain left after merging
   float agreement = 0;    // 0..1 how much of the burst could be merged
   float sharpness = 0;    // of the chosen frame
+  float softness = 0;     // how many pixels the lens smears an edge
 };
 
 class Engine {
@@ -53,8 +55,11 @@ public:
   // Planes laid out as Android gives them (any row and pixel stride).
   void add(const uint8_t *y, int yRow, const uint8_t *u, const uint8_t *v, int uvRow, int uvPix);
   void addRgba(const uint8_t *px, int stride);
+  const Report &report() const { return rep_; }
   int count() const { return (int)frames_.size(); }
   Report merge();
+  // Makes a smaller picture bigger, so its long side is at least this. Call after merge.
+  void enlarge(int longSide);
   // One untouched frame, for before/after comparison.
   void renderPlain(uint8_t *rgba, int stride, int rotation, bool mirror) const;
   void render(const Settings &s, uint8_t *rgba, int stride, int rotation, bool mirror);

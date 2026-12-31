@@ -39,6 +39,10 @@ FN(jfloatArray, merge)(JNIEnv *env, jobject, jlong h) {
   if (env->ExceptionCheck()) return nullptr;
   jfloatArray a = env->NewFloatArray(7); env->SetFloatArrayRegion(a, 0, 7, o); return a;
 }
+FN(void, enlarge)(JNIEnv *env, jobject, jlong h, jint side) { guard(env, [&] { E(h)->enlarge(side); }); }
+FN(jint, width)(JNIEnv *, jobject, jlong h) { return E(h)->width(); }
+FN(jint, height)(JNIEnv *, jobject, jlong h) { return E(h)->height(); }
+FN(jfloat, softness)(JNIEnv *, jobject, jlong h) { return E(h)->report().softness; }
 static bool fits(Engine *e, const AndroidBitmapInfo &i, int rot) {
   int w = e->width(), h = e->height(); if (rot == 90 || rot == 270) std::swap(w, h);
   return (int)i.width == w && (int)i.height == h;
@@ -47,8 +51,8 @@ FN(void, plain)(JNIEnv *env, jobject, jlong h, jobject bmp, jint rot, jboolean m
   Pixels p(env, bmp); if (p.p && fits(E(h), p.info, rot)) guard(env, [&] { E(h)->renderPlain(p.p, p.info.stride, rot, mir); });
 }
 FN(void, render)(JNIEnv *env, jobject, jlong h, jfloatArray set, jobject bmp, jint rot, jboolean mir) {
-  float s[9]; env->GetFloatArrayRegion(set, 0, 9, s); if (env->ExceptionCheck()) return;
-  Settings q; q.night = s[0]; q.hdr = s[1]; q.clarity = s[2]; q.clean = s[3]; q.colour = s[4]; q.warmth = s[5]; q.contrast = s[6]; q.fade = s[7]; q.mono = s[8];
+  float s[10]; env->GetFloatArrayRegion(set, 0, 10, s); if (env->ExceptionCheck()) return;
+  Settings q; q.night = s[0]; q.hdr = s[1]; q.clarity = s[2]; q.clean = s[3]; q.colour = s[4]; q.warmth = s[5]; q.contrast = s[6]; q.fade = s[7]; q.mono = s[8]; q.crystal = s[9];
   Pixels p(env, bmp); if (p.p && fits(E(h), p.info, rot)) guard(env, [&] { E(h)->render(q, p.p, p.info.stride, rot, mir); });
 }
 FN(void, portrait)(JNIEnv *env, jobject, jobject bmp, jbyteArray mask, jint mw, jint mh, jfloat strength) {

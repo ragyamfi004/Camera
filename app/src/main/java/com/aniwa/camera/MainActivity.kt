@@ -409,9 +409,10 @@ class MainActivity : Activity(), Cam.Listener, TextureView.SurfaceTextureListene
         val c = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Ink.BACK); isClickable = true }
         val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), dp(4), dp(16), dp(4)) }
         top.addView(Icon(this, "back", "Back to camera").apply { setOnClickListener { shut() } }, row(dp(48), dp(48)))
-        top.addView(Label(this, "Drag to compare", 15f, Ink.DIM), row(0, WRAP_CONTENT, 1f))
+        top.addView(Label(this, "Drag to compare, pinch to zoom", 15f, Ink.DIM), row(0, WRAP_CONTENT, 1f))
+        top.addView(Label(this, "${p.w} x ${p.h}", 13f, Ink.WATER).apply { contentDescription = "Photo size ${p.w} by ${p.h}" })
         c.addView(top)
-        val k = Compare(this, p.before, p.after); c.addView(k, row(MATCH_PARENT, 0, 1f))
+        val k = Compare(this, p.before, p.after, p.w, { p.beforeFile.takeIf { it.exists() }?.inputStream() }, { contentResolver.openInputStream(p.uri) }); c.addView(k, row(MATCH_PARENT, 0, 1f))
         ValueAnimator.ofFloat(0f, .5f).apply { duration = 700; startDelay = 250; addUpdateListener { k.split = it.animatedValue as Float }; start() }
         val a = LinearLayout(this).apply { setPadding(dp(12), dp(12), dp(12), dp(20)) }
         fun add(v: View) = a.addView(v, LinearLayout.LayoutParams(0, dp(50), 1f).apply { leftMargin = dp(4); rightMargin = dp(4) })
@@ -420,12 +421,15 @@ class MainActivity : Activity(), Cam.Listener, TextureView.SurfaceTextureListene
                 runCatching { contentResolver.delete(p.uri, null, null) }; if (photo === p) { photo = null; thumb.setImageDrawable(null) }; shut(); say("Photo deleted")
             }.show()
         })
-        add(button("Before + after") { work.execute { val u = runCatching { dev.pair(p) }.getOrNull(); ui.post { if (u != null) send(u) else say("Could not make that picture") } } })
-        add(button("Share", true) { send(p.uri) })
+        add(button("Before + after") { Toast.makeText(this, "Making a 4K before and after", Toast.LENGTH_SHORT).show(); work.execute { val u = runCatching { dev.pair(p) }.getOrNull(); ui.post { if (u != null) share(u) else say("Could not make that picture. Close other apps and try again.") } } })
+        add(button("Share", true) { share(p.uri) })
         c.addView(a); open(c)
     }
 
-    private fun send(u: Uri) = startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("image/jpeg").putExtra(Intent.EXTRA_STREAM, u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).apply { clipData = ClipData.newRawUri(null, u) }, "Share photo"))
+    /** Chat apps shrink photos. Sending one as a file keeps every pixel. */
+    private fun share(u: Uri) = AlertDialog.Builder(this).setTitle("How should it go?")
+        .setItems(arrayOf("Full 4K quality, sent as a file", "Normal photo, smaller")) { _, i -> send(u, if (i == 0) "application/octet-stream" else "image/jpeg") }.show()
+    private fun send(u: Uri, type: String) = startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(type).putExtra(Intent.EXTRA_STREAM, u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).apply { clipData = ClipData.newRawUri(null, u) }, "Share photo"))
     private fun gallery() { runCatching { startActivity(Intent(Intent.ACTION_VIEW).setType("image/*").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.onFailure { say("Take a photo first") } }
 
     private fun rescue(u: Uri) {
@@ -462,6 +466,7 @@ class MainActivity : Activity(), Cam.Listener, TextureView.SurfaceTextureListene
             val s = Switch(this).apply { isChecked = prefs.getBoolean(key, def); contentDescription = t; setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean(key, on).apply(); f(on) } }
             r.addView(x, row(0, WRAP_CONTENT, 1f)); r.addView(s); r.setOnClickListener { s.toggle() }; b.addView(r)
         }
+        toggle("Crystal clear", "Undo the softness of the lens. Turn off for a softer look", "crystal", true)
         toggle("Grid and level", "Lines that help you keep the photo straight", "grid", false) { over.grid = it }
         toggle("Shutter sound", "A click when the burst starts", "sound", true)
         toggle("Mirror selfies", "Save selfies the way you see them on screen", "mirror", true)

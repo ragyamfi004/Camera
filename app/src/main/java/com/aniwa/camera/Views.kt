@@ -10,6 +10,8 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.widget.TextView
+import java.io.InputStream
+import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -125,13 +127,51 @@ class Overlay(c: Context) : View(c) {
 
 /** Before and after on one screen. Drag the line; pinch to zoom in and check the detail. */
 @SuppressLint("ViewConstructor")
-class Compare(c: Context, private val before: Bitmap, private val after: Bitmap) : View(c) {
+class Compare(c: Context, private val before: Bitmap, private val after: Bitmap, private val fullW: Int, openBefore: () -> InputStream?, openAfter: () -> InputStream?) : View(c) {
+    // Zoomed in, the part you look at is read again from the full-size photos.
+    private val reader = Executors.newSingleThreadExecutor()
+    private var full: List<BitmapRegionDecoder?> = listOf(null, null)
+    private class Tile(val at: RectF, val pics: List<Bitmap?>)
+    private var tile: Tile? = null
+    private var ticket = 0
+    private val sharpen = Runnable { loadTile() }
+    init {
+        reader.execute {
+            @Suppress("DEPRECATION")
+            val f = listOf(openBefore, openAfter).map { o -> runCatching { o()?.use { BitmapRegionDecoder.newInstance(it, false) } }.getOrNull() }
+            post { full = f; loadTile() }
+        }
+    }
+    override fun onDetachedFromWindow() { super.onDetachedFromWindow(); removeCallbacks(sharpen); val f = full; reader.execute { f.forEach { it?.recycle() } }; reader.shutdown() }
+    private fun loadTile() {
+        if (width == 0 || !isAttachedToWindow) return
+        val a = area(); if (a.width() <= after.width * 1.05f) { tile = null; invalidate(); return }
+        // the visible part, as a share of the whole picture
+        val v = RectF(((-a.left) / a.width()).coerceIn(0f, 1f), ((-a.top) / a.height()).coerceIn(0f, 1f), ((width - a.left) / a.width()).coerceIn(0f, 1f), ((height - a.top) / a.height()).coerceIn(0f, 1f))
+        val t = ++ticket; val f = full; val shown = a.width()
+        reader.execute {
+            val pics = f.map { d ->
+                if (d == null) null else runCatching {
+                    val r = Rect((v.left * d.width).toInt(), (v.top * d.height).toInt(), (v.right * d.width).toInt(), (v.bottom * d.height).toInt())
+                    var s = 1; while (d.width / (s * 2) >= shown) s *= 2
+                    d.decodeRegion(r, BitmapFactory.Options().apply { inSampleSize = s })
+                }.getOrNull()
+            }
+            post { if (t == ticket) { tile = Tile(v, pics); invalidate() } }
+        }
+    }
+    private fun soon() { removeCallbacks(sharpen); postDelayed(sharpen, 90) }
+    private fun paint(k: Canvas, a: RectF, base: Bitmap, i: Int) {
+        k.drawBitmap(base, null, a, p)
+        val t = tile ?: return; val b = t.pics[i] ?: return
+        k.drawBitmap(b, null, RectF(a.left + t.at.left * a.width(), a.top + t.at.top * a.height(), a.left + t.at.right * a.width(), a.top + t.at.bottom * a.height()), p)
+    }
     private val p = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
     var split = 0f; set(v) { field = v.coerceIn(0f, 1f); invalidate() }
     private var zoom = 1f; private var ox = 0f; private var oy = 0f
     private val pinch = ScaleGestureDetector(c, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(d: ScaleGestureDetector): Boolean {
-            val z = (zoom * d.scaleFactor).coerceIn(1f, 8f); val k = z / zoom
+            val z = (zoom * d.scaleFactor).coerceIn(1f, deepest()); val k = z / zoom
             ox = d.focusX - (d.focusX - ox - width / 2f) * k - width / 2f; oy = d.focusY - (d.focusY - oy - height / 2f) * k - height / 2f
             zoom = z; limit(); return true
         }
@@ -141,18 +181,20 @@ class Compare(c: Context, private val before: Bitmap, private val after: Bitmap)
     })
     private var lx = 0f; private var ly = 0f; private var fingers = 0; private var dragLine = false
     init { contentDescription = "Before and after" }
+    /** As far as three screen dots for each dot in the photo. */
+    private fun deepest() = max(4f, 3f * fullW / (after.width * fit()))
     private fun fit() = min(width / after.width.toFloat(), height / after.height.toFloat())
     private fun limit() {
         val w = after.width * fit() * zoom; val h = after.height * fit() * zoom
-        val mx = max(0f, (w - width) / 2); val my = max(0f, (h - height) / 2); ox = ox.coerceIn(-mx, mx); oy = oy.coerceIn(-my, my); invalidate()
+        val mx = max(0f, (w - width) / 2); val my = max(0f, (h - height) / 2); ox = ox.coerceIn(-mx, mx); oy = oy.coerceIn(-my, my); invalidate(); soon()
     }
     private fun area(): RectF { val w = after.width * fit() * zoom; val h = after.height * fit() * zoom; val x = width / 2f + ox - w / 2; val y = height / 2f + oy - h / 2; return RectF(x, y, x + w, y + h) }
     private fun line(): Float { val a = area(); return max(0f, a.left) + split * (min(width.toFloat(), a.right) - max(0f, a.left)) }
     override fun onDraw(k: Canvas) {
         if (width == 0) return
         val d = resources.displayMetrics.density; val a = area(); val x = line()
-        k.drawBitmap(after, null, a, p)
-        k.save(); k.clipRect(0f, 0f, x, height.toFloat()); k.drawBitmap(before, null, a, p); k.restore()
+        paint(k, a, after, 1)
+        k.save(); k.clipRect(0f, 0f, x, height.toFloat()); paint(k, a, before, 0); k.restore()
         val top = max(0f, a.top); val bot = min(height.toFloat(), a.bottom)
         p.color = Ink.TEXT; p.strokeWidth = 2 * d; k.drawLine(x, top, x, bot, p)
         val cy = (top + bot) / 2; k.drawCircle(x, cy, 16 * d, p); p.color = Ink.BACK; p.strokeWidth = 2 * d; p.strokeCap = Paint.Cap.ROUND

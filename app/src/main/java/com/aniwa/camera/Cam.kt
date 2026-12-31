@@ -421,7 +421,7 @@ class Cam(private val ctx: Context, private val on: Listener) {
         val n = when {
             fixed && dials.ns > 200_000_000L -> 1
             jpeg -> 5
-            night -> min(10, room)
+            night || dials.zoom >= 1.5f -> min(10, room)
             else -> min(8, room)
         }.coerceAtLeast(1)
         val still = d.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)

@@ -10,6 +10,8 @@
 namespace aniwa {
 namespace {
 
+constexpr int kSteps = 10;     // of lens-blur removal
+constexpr float kGate = .7f;   // wiggles smaller than this many grains are left alone
 constexpr float kScale = 256.f; // merged planes hold value * 256
 
 inline float clampf(float v, float a, float b) { return v < a ? a : v > b ? b : v; }
@@ -238,6 +240,112 @@ inline void cubic(float t, float *w) {
   float t2 = t * t, t3 = t2 * t;
   w[0] = -.5f * t3 + t2 - .5f * t; w[1] = 1.5f * t3 - 2.5f * t2 + 1;
   w[2] = -1.5f * t3 + 2 * t2 + .5f * t; w[3] = .5f * t3 - .5f * t2;
+}
+
+// How far the lens spreads a sharp edge, in pixels. Blurring the picture a known amount
+// more and watching how much the steepest edges drop gives the blur already there.
+float lensBlur(const Plane<uint16_t> &p, float noise) {
+  static const float g[4] = {.39905f, .24204f, .05401f, .00443f}; // blur of 1 pixel
+  std::vector<float> all;
+  std::vector<std::pair<float, float>> edges;
+  std::vector<float> v(p.w), b(p.w);
+  for (int y = 4; y < p.h - 4; y += std::max(4, p.h / 400)) {
+    for (int x = 0; x < p.w; x++) {
+      v[x] = p.row(y)[x] * g[0];
+      for (int k = 1; k < 4; k++) v[x] += (p.row(y - k)[x] + p.row(y + k)[x]) * g[k];
+    }
+    for (int x = 3; x < p.w - 3; x++) { b[x] = v[x] * g[0]; for (int k = 1; k < 4; k++) b[x] += (v[x - k] + v[x + k]) * g[k]; }
+    const uint16_t *r = p.row(y);
+    auto d = [&](int x) { return std::fabs((float)r[x + 1] - r[x - 1]) / 2 / kScale; };
+    for (int x = 6; x < p.w - 6; x++) {
+      float c = d(x);
+      if (c < std::max(4.f, 5 * noise) || c < d(x - 1) || c < d(x + 1) || r[x] > 250 * kScale) continue; // steepest point of an edge
+      edges.emplace_back(c, std::fabs(b[x + 1] - b[x - 1]) / 2 / kScale); all.push_back(c);
+    }
+  }
+  if (edges.size() < 200) return 0;
+  float cut = percentile(all, .7f);
+  std::vector<float> s;
+  for (auto &e : edges) if (e.first >= cut && e.second > .1f) { float q = e.first / e.second; s.push_back(q > 1.02f ? 1 / std::sqrt(q * q - 1) : 3.f); }
+  return percentile(s, .3f);
+}
+
+// Undoes a known amount of blur step by step (Richardson-Lucy), without raising grain.
+void deblur(Plane<uint16_t> &p, float sigma, float strength, const std::function<float(int, int)> &grain) {
+  int R = std::min(11, (int)std::ceil(3 * sigma));
+  std::vector<float> g(R + 1); float sum = 0;
+  for (int i = 0; i <= R; i++) { g[i] = std::exp(-.5f * i * i / (sigma * sigma)); sum += i ? 2 * g[i] : g[i]; }
+  for (auto &x : g) x /= sum;
+  const Plane<uint16_t> src = p;
+  const int W = p.w, H = p.h, B = 96, M = 3 * R, IT = kSteps;
+  parallel((H + B - 1) / B, 1, [&](int a, int z) {
+    int maxH = B + 2 * M;
+    std::vector<float> o((size_t)W * maxH), e, t((size_t)W * maxH), q((size_t)W * maxH), n(W), pad(W + 2 * R), lo((size_t)W * maxH), hi((size_t)W * maxH);
+    for (int k = a; k < z; k++) {
+      int y0 = k * B, y1 = std::min(H, y0 + B), h = y1 - y0 + 2 * M;
+      for (int y = 0; y < h; y++) { const uint16_t *s = src.row(clampi(y0 - M + y, 0, H - 1)); float *d = &o[(size_t)y * W]; for (int x = 0; x < W; x++) d[x] = s[x] / kScale + 4.f; }
+      e = o;
+      auto blur = [&](const std::vector<float> &in, std::vector<float> &out) {
+        for (int y = 0; y < h; y++) {
+          float *d = &t[(size_t)y * W]; const float *s = &in[(size_t)y * W];
+          for (int x = 0; x < W; x++) d[x] = s[x] * g[0];
+          for (int i = 1; i <= R; i++) { const float *u = &in[(size_t)std::max(0, y - i) * W], *v = &in[(size_t)std::min(h - 1, y + i) * W]; float gi = g[i]; for (int x = 0; x < W; x++) d[x] += (u[x] + v[x]) * gi; }
+        }
+        for (int y = 0; y < h; y++) {
+          const float *s = &t[(size_t)y * W]; float *d = &out[(size_t)y * W];
+          for (int i = 0; i < R; i++) { pad[i] = s[0]; pad[W + R + i] = s[W - 1]; }
+          std::copy(s, s + W, pad.begin() + R);
+          const float *c = &pad[R];
+          for (int x = 0; x < W; x++) d[x] = c[x] * g[0];
+          for (int i = 1; i <= R; i++) { float gi = g[i]; for (int x = 0; x < W; x++) d[x] += (c[x - i] + c[x + i]) * gi; }
+        }
+      };
+      for (int it = 0; it < IT; it++) {
+        blur(e, q);
+        for (int y = 0; y < h; y++) {
+          int Y = clampi(y0 - M + y, 0, H - 1);
+          for (int x = 0; x < W; x += 32) { float v = grain(x, Y); v = v * v + 1e-3f; for (int i = x; i < std::min(W, x + 32); i++) n[i] = v; }
+          float *s = &q[(size_t)y * W]; const float *ob = &o[(size_t)y * W];
+          for (int x = 0; x < W; x++) { float d = ob[x] - s[x], w = d * d / (d * d + n[x]); s[x] = 1 + w * d / std::max(1.f, s[x]); }
+        }
+        blur(q, q);
+        for (size_t i = 0; i < (size_t)W * h; i++) e[i] = clampf(e[i] * q[i], .5f, 262.f);
+      }
+      // Never go far past what was really there, so edges get no white outline.
+      for (int y = 0; y < h; y++) for (int x = 0; x < W; x++) {
+        const float *s = &o[(size_t)y * W]; int l2 = std::max(0, x - 2), l1 = std::max(0, x - 1), r1 = std::min(W - 1, x + 1), r2 = std::min(W - 1, x + 2);
+        lo[(size_t)y * W + x] = std::min({s[l2], s[l1], s[x], s[r1], s[r2]}); hi[(size_t)y * W + x] = std::max({s[l2], s[l1], s[x], s[r1], s[r2]});
+      }
+      for (int y = y0; y < y1; y++) {
+        int j = y - y0 + M; uint16_t *d = p.row(y);
+        const float *L[5], *U[5];
+        for (int i = 0; i < 5; i++) { L[i] = &lo[(size_t)clampi(j - 2 + i, 0, h - 1) * W]; U[i] = &hi[(size_t)clampi(j - 2 + i, 0, h - 1) * W]; }
+        for (int x = 0; x < W; x++) {
+          float mn = std::min({L[0][x], L[1][x], L[2][x], L[3][x], L[4][x]}), mx = std::max({U[0][x], U[1][x], U[2][x], U[3][x], U[4][x]}), room = .07f * (mx - mn) + .5f;
+          float ob = o[(size_t)j * W + x], v = clampf(e[(size_t)j * W + x], mn - room, mx + room);
+          d[x] = (uint16_t)clampf((ob + (v - ob) * strength - 4.f) * kScale + .5f, 0, 65280);
+        }
+      }
+    }
+  });
+}
+
+template <class T> Plane<T> resize(const Plane<T> &s, int w, int h) { // smooth enlarging
+  Plane<T> o(w, h);
+  parallel(h, 16, [&](int a, int b) {
+    std::vector<float> t(s.w);
+    for (int y = a; y < b; y++) {
+      float fy = (y + .5f) * s.h / h - .5f; int iy = (int)std::floor(fy); float wy[4]; cubic(fy - iy, wy);
+      std::fill(t.begin(), t.end(), 0.f);
+      for (int j = 0; j < 4; j++) { const T *r = s.row(clampi(iy - 1 + j, 0, s.h - 1)); for (int x = 0; x < s.w; x++) t[x] += r[x] * wy[j]; }
+      for (int x = 0; x < w; x++) {
+        float fx = (x + .5f) * s.w / w - .5f; int ix = (int)std::floor(fx); float wx[4]; cubic(fx - ix, wx); float v = 0;
+        for (int j = 0; j < 4; j++) v += t[clampi(ix - 1 + j, 0, s.w - 1)] * wx[j];
+        o.row(y)[x] = (T)clampf(v + .5f, 0, 65280);
+      }
+    }
+  });
+  return o;
 }
 
 struct Matched { Flow flow; Plane<float> k; float gain = 1; };
@@ -500,6 +608,15 @@ Report Engine::merge() {
   return rep_;
 }
 
+void Engine::enlarge(int longSide) {
+  int m = std::max(w_, h_);
+  if (my_.d.empty() || m >= longSide) return;
+  float k = std::min(4.f, (float)longSide / m);
+  int w = (int)std::lround(w_ * k / 2) * 2, h = (int)std::lround(h_ * k / 2) * 2;
+  my_ = resize(my_, w, h); mu_ = resize(mu_, w / 2, h / 2); mv_ = resize(mv_, w / 2, h / 2);
+  w_ = w; h_ = h; ref_.reset();
+}
+
 void Engine::renderPlain(uint8_t *rgba, int stride, int rotation, bool mirror) const {
   if (!ref_) return;
   Placer pl{rgba, stride, w_, h_, rotation, mirror};
@@ -517,10 +634,11 @@ void Engine::renderPlain(uint8_t *rgba, int stride, int rotation, bool mirror) c
 
 void Engine::render(const Settings &s, uint8_t *rgba, int stride, int rotation, bool mirror) {
   if (my_.d.empty()) return;
-  const int W = w_, H = h_, qs = std::max(1, (int)std::lround((float)W / weight_.w));
+  const int W = w_, H = h_;
+  const float qx = (float)weight_.w / W, qy = (float)weight_.h / H;
   const float noise = rep_.noise, clean = s.clean;
   // Grain still left at a pixel, from how many frames reached it.
-  auto left = [&](float x, float y) { return noise / std::sqrt(std::max(1.f, bilinear(weight_, (x + .5f) / qs - .5f, (y + .5f) / qs - .5f))); };
+  auto left = [&](float x, float y) { return noise / std::sqrt(std::max(1.f, bilinear(weight_, (x + .5f) * qx - .5f, (y + .5f) * qy - .5f))); };
 
   auto dark = [](float v) { return 1 + .9f * std::max(0.f, 1 - v / (70 * kScale)); }; // shadows are grainier
 
@@ -534,7 +652,7 @@ void Engine::render(const Settings &s, uint8_t *rgba, int stride, int rotation, 
         uint16_t *o = out.row(y);
         static const float g[3] = {1.f, .7f, .25f};
         for (int bx = 0; bx < W; bx += 16) {
-          float sg = left(bx + 8.f, (float)y) * dark(r[2][std::min(W - 1, bx + 8)]) * amount * kScale, inv = 1.f / std::max(1.f, sg * sg);
+          float sg = left(bx + 8.f, (float)y) * std::pow(dark(r[2][std::min(W - 1, bx + 8)]), 1 + s.crystal) * amount * kScale, inv = 1.f / std::max(1.f, sg * sg);
           int e = std::min(W, bx + 16);
           if (sg < .25f * kScale) { memcpy(o + bx, r[2] + bx, (e - bx) * 2); continue; }
           if (bx < 2 * st || e + 2 * st >= W) {
@@ -564,9 +682,18 @@ void Engine::render(const Settings &s, uint8_t *rgba, int stride, int rotation, 
   };
   float res = rep_.residual;
   if (clean > 0 && res > .3f) {
-    if (res * clean > 1.1f) { Plane<uint16_t> t(W, H); smoothLuma(my_, t, 2, 1.7f * clean); smoothLuma(t, den, 1, 1.6f * clean); }
-    else smoothLuma(my_, den, 1, 2.f * clean);
+    if (res * clean > 1.1f) { Plane<uint16_t> t(W, H); smoothLuma(my_, t, 2, (1.7f - .5f * s.crystal) * clean); smoothLuma(t, den, 1, (1.6f - .3f * s.crystal) * clean); }
+    else smoothLuma(my_, den, 1, (2.f - .7f * s.crystal) * clean);
   } else den.d = my_.d;
+
+  // 1b. Undo the softness of the lens, measured from this very photo.
+  if (s.crystal > 0) {
+    float keep = 1 - .55f * std::min(1.f, clean), blur = lensBlur(den, res * keep);
+    if (blur > 1.5f) blur = std::max(blur, 2 * lensBlur(half(den), res * keep * .6f)); // very soft or zoomed: judge it from further back
+    rep_.softness = blur;
+    float undo = std::sqrt(std::max(0.f, std::min(blur, 3.6f) * std::min(blur, 3.6f) - .42f * .42f));
+    if (undo > .35f) deblur(den, undo, s.crystal, [&](int x, int y) { return (left(x + 16.f, (float)y) * keep + .2f) * std::pow(dark(den.row(y)[std::min(W - 1, x + 16)]), 1.6f) * kGate; });
+  }
 
   // 2. Colour speckle goes further, because eyes do not miss fine colour detail.
   Plane<uint16_t> cu = mu_, cv = mv_, hy = half(den);
@@ -601,10 +728,7 @@ void Engine::render(const Settings &s, uint8_t *rgba, int stride, int rotation, 
   const int sw = e8.w, sh = e8.h;
   Plane<float> I(sw, sh), II(sw, sh);
   std::vector<float> hist(1024, 0.f);
-  for (size_t i = 0; i < I.d.size(); i++) {
-    I.d[i] = e8.d[i] / 65280.f; II.d[i] = I.d[i] * I.d[i];
-    hist[clampi((int)(I.d[i] * 1023), 0, 1023)]++;
-  }
+  for (size_t i = 0; i < I.d.size(); i++) { I.d[i] = e8.d[i] / 65280.f; II.d[i] = I.d[i] * I.d[i]; }
   auto pct = [&](float p) { double c = 0, t = I.d.size() * p; for (int i = 0; i < 1024; i++) { c += hist[i]; if (c >= t) return i / 1023.f; } return 1.f; };
   int gr = std::max(2, std::min(sw, sh) / 24);
   Plane<float> mI = I, mII = II;
@@ -616,11 +740,23 @@ void Engine::render(const Settings &s, uint8_t *rgba, int stride, int rotation, 
   }
   box(A, gr); box(B, gr);
 
+  // A cheap or greasy lens lays a pale veil over everything. Find it from the darkest
+  // spots nearby and take part of it away.
+  Plane<float> veil(sw, sh);
+  if (s.crystal > 0) {
+    int R = std::max(3, std::min(sw, sh) / 14);
+    Plane<float> t(sw, sh);
+    parallel(sh, 16, [&](int a, int b) { for (int y = a; y < b; y++) for (int x = 0; x < sw; x++) { float m = 1; for (int i = -R; i <= R; i += 2) m = std::min(m, I.at(x + i, y)); t.row(y)[x] = m; } });
+    parallel(sh, 16, [&](int a, int b) { for (int y = a; y < b; y++) for (int x = 0; x < sw; x++) { float m = 1; for (int j = -R; j <= R; j += 2) m = std::min(m, t.at(x, y + j)); veil.row(y)[x] = std::min(.12f, m * .5f) * s.crystal; } });
+    box(veil, R); box(veil, R);
+  }
+  for (size_t i = 0; i < I.d.size(); i++) hist[clampi((int)((I.d[i] - veil.d[i]) / (1 - veil.d[i]) * 1023), 0, 1023)]++;
+
   float lo = pct(.004f), midL = std::max(.02f, pct(.5f)), hi = pct(.997f);
   float black = std::min(lo * .7f, .07f) * (1 - .5f * s.fade), white = std::max(hi, s.night > 0 ? .45f : .72f);
   white = std::min(1.f, white + .02f);
   float m0 = clampf((midL - black) / (white - black), .02f, .95f);
-  float want = s.night > 0 ? .36f : .43f;
+  float want = s.night > 0 ? .36f : .43f + .04f * s.crystal;
   float gam = std::log(want) / std::log(m0);
   float strength = .5f + .5f * s.hdr + .25f * s.night;
   gam = 1 + (gam - 1) * std::min(1.f, strength);
@@ -643,7 +779,7 @@ void Engine::render(const Settings &s, uint8_t *rgba, int stride, int rotation, 
   // 4. Put it together: light, detail, sharpness and colour in one pass.
   Plane<uint16_t> &hb = hy; // half-size blur for the wider detail band
   Placer pl{rgba, stride, W, H, rotation, mirror};
-  const float fineAmt = 1.9f * s.clarity, wideAmt = 1.0f * s.clarity, loc = 1 + .32f * s.clarity;
+  const float fineAmt = (1.9f - .9f * s.crystal) * s.clarity, wideAmt = 1.0f * s.clarity, loc = 1 + (.32f + .12f * s.crystal) * s.clarity;
   const float sat = .82f + .56f * s.colour;
   parallel(H, 16, [&](int ra, int rb) {
     std::vector<float> v1(W + 4), wide(W), ab(W), hr(hb.w + 2);
@@ -681,14 +817,14 @@ void Engine::render(const Settings &s, uint8_t *rgba, int stride, int rotation, 
       }
       float fcy = (y + .5f) * .5f - .5f; int cy0 = clampi((int)std::floor(fcy), 0, cu.h - 1), cy1 = std::min(cy0 + 1, cu.h - 1); float cty = clampf(fcy - cy0, 0, 1);
       const uint16_t *u0 = cu.row(cy0), *u1 = cu.row(cy1), *w0 = cv.row(cy0), *w1 = cv.row(cy1);
-      float sg = 1;
+      float sg = 1, vl = 0;
       for (int x = 0; x < W; x++) {
         if ((x & 15) == 0) sg = left(x + 8.f, (float)y) * (1 - .55f * clean) + .25f;
         float L = r[2][x];
         float b1 = (v1[x] + 4 * v1[x + 1] + 6 * v1[x + 2] + 4 * v1[x + 3] + v1[x + 4]) / 16;
         float d1 = (L - b1) / kScale, d2 = (b1 - wide[x]) / kScale;
         // Small wiggles are grain, big ones are detail: only detail is sharpened.
-        float dk = dark(L), n1 = sg * .8f * dk, n2 = sg * .6f * dk;
+        float dk = s.crystal > 0 ? dark(L) * dark(L) : dark(L), n1 = sg * .8f * dk, n2 = sg * .6f * dk;
         d1 *= d1 * d1 / (d1 * d1 + n1 * n1); d2 *= d2 * d2 / (d2 * d2 + n2 * n2);
         float add = fineAmt * d1 + wideAmt * d2;
         int xl = std::max(0, x - 1), xr = std::min(W - 1, x + 1);
@@ -697,6 +833,7 @@ void Engine::render(const Settings &s, uint8_t *rgba, int stride, int rotation, 
         float room = 2.5f + .10f * (mx - mn) / kScale; // no bright halos round edges
         float Ls = clampf(L / kScale + add, mn / kScale - room, mx / kScale + room) / 255.f;
         float base = clampf(ab[x], 0, 1), Y0 = L / 65280.f;
+        if (s.crystal > 0) { if ((x & 15) == 0) vl = bilinear(veil, (x + 8.f) / 8 - .5f, sy); float q = 1 / (1 - vl); base = std::max(0.f, (base - vl) * q); Ls = (Ls - vl) * q; Y0 = std::max(0.f, (Y0 - vl) * q); }
         float tb = tone(base), slope = tb / std::max(base, .02f);
         float det = (Ls - base) * loc * clampf(slope, .55f, 2.2f);
         float out = tb + det;
@@ -708,7 +845,7 @@ void Engine::render(const Settings &s, uint8_t *rgba, int stride, int rotation, 
         float ratio = clampf(out / std::max(Y0, .02f), .5f, 2.6f), cm = std::sqrt(u * u + v * v);
         float skin = (v > .02f && u < .01f) ? 1 - smooth(.35f, 1.1f, std::fabs(v / (std::fabs(u) + .02f) - 1.35f)) : 0; // skin stays natural
         float vib = 1 + (sat - 1) * (1 - smooth(.10f, .32f, cm)) * (sat > 1 ? 1 - .6f * skin : 1);
-        float k = std::pow(ratio, .7f) * vib * (1 - s.mono);
+        float k = std::pow(ratio, .7f) * vib * (1 - s.mono) / (1 - vl);
         k *= smooth(-.02f, .07f, out); // no colour grain in black
         u *= k; v *= k;
         out = out * (1 - .10f * s.fade) + .055f * s.fade;

@@ -5,14 +5,14 @@ L=C.CDLL(sys.argv[1]); OUT=sys.argv[2]; os.makedirs(OUT,exist_ok=True)
 L.eng_new.restype=C.c_void_p
 P=C.c_void_p
 for n,a in dict(eng_free=[P],eng_rgba=[P,P,C.c_int],eng_merge=[P,P],eng_plain=[P,P,C.c_int,C.c_int,C.c_int],eng_render=[P,P,P,C.c_int,C.c_int,C.c_int]).items(): getattr(L,n).argtypes=a
-KEYS="night hdr clarity clean colour warmth contrast fade mono".split()
+KEYS="night hdr clarity clean colour warmth contrast fade mono crystal".split()
 def run(frames,rot=0,mir=0,**s):
     h,w=frames[0].shape[:2]; e=L.eng_new(w,h)
     for f in frames:
         a=np.ascontiguousarray(cv2.cvtColor(f,cv2.COLOR_BGR2RGBA)); L.eng_rgba(e,a.ctypes.data,w*4)
     r=np.zeros(7,np.float32); t=time.time(); L.eng_merge(e,r.ctypes.data); t1=time.time()-t
     w&=~1;h&=~1
-    d=dict(night=0,hdr=.5,clarity=.6,clean=.6,colour=.5,warmth=0,contrast=0,fade=0,mono=0); d.update(s)
+    d=dict(night=0,hdr=.5,clarity=.6,clean=.6,colour=.5,warmth=0,contrast=0,fade=0,mono=0,crystal=0); d.update(s)
     S=np.array([d[k] for k in KEYS],np.float32); ow,oh=(h,w) if rot in(90,270) else (w,h)
     o=np.zeros((oh,ow,4),np.uint8); t=time.time(); L.eng_render(e,S.ctypes.data,o.ctypes.data,ow*4,rot,mir); t2=time.time()-t
     p=np.zeros((oh,ow,4),np.uint8); L.eng_plain(e,p.ctypes.data,ow*4,rot,mir); L.eng_free(e)
