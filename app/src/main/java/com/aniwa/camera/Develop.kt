@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Environment
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.util.Log
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.segmentation.Segmentation
@@ -59,7 +60,7 @@ class Develop(private val ctx: Context) {
         } catch (e: Throwable) { runCatching { Native.free(s.engine) }; throw e }
     }
 
-    fun rescue(src: Uri, look: Look): Photo {
+    fun rescue(src: Uri, look: Look, blur: Float): Photo {
         val t = SystemClock.elapsedRealtime()
         val dec = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ctx.contentResolver, src)) { d, info, _ ->
             d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE; d.isMutableRequired = true
@@ -75,9 +76,10 @@ class Develop(private val ctx: Context) {
             Native.addBitmap(e, dec); Native.merge(e)
             val out = if (dec.width == w && dec.height == h) dec else { dec.recycle(); Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) }
             Native.render(e, settings(0f, .7f, .75f, .7f, look), out, 0, false)
+            val msg = if (blur > 0) person(out, blur) else null
             val uri = save(out); val after = small(out); out.recycle()
             lastNote = "Rescued ${w}x$h in ${SystemClock.elapsedRealtime() - t} ms"
-            return Photo(uri, after, before, null)
+            return Photo(uri, after, before, msg)
         } finally { Native.free(e) }
     }
 
@@ -91,7 +93,7 @@ class Develop(private val ctx: Context) {
         c.close()
         if (sum / out.size < .02f) "I couldn't find a person, so the background stays sharp."
         else { Native.portrait(bmp, out, m.width, m.height, blur); null }
-    } catch (e: Exception) { "Background blur didn't work on this photo, so I saved it sharp." }
+    } catch (e: Exception) { Log.w("Aniwa", "portrait", e); "Background blur didn't work on this photo, so I saved it sharp." }
 
     private fun small(b: Bitmap, side: Int = 2200): Bitmap {
         val k = side.toFloat() / max(b.width, b.height)

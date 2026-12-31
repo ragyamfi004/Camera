@@ -47,23 +47,26 @@ if tap('Pro mode',3): shot('pro'); photo('pro')
 if tap('Photo mode',3): tap('Zoom 2'); photo('zoom'); tap('Zoom 1')
 if tap('Switch camera',5): shot('selfie'); photo('selfie'); tap('Switch camera',5)
 if tap('Video mode',4):
-    shot('video'); tap('Record video',5); shot('recording'); tap('Stop recording',4); check(len(files('mp4'))==1,'video saved')
+    shot('video'); p=find('Record video'); tap('Record video',6); shot('recording'); sh(f'input tap {p[0]} {p[1]}'); time.sleep(5); check(len(files('mp4'))==1,'video saved')
     for f in files('mp4'): adb('pull','/sdcard/DCIM/Aniwa/'+f,str(OUT/'saved-video.mp4'))
 tap('Photo mode',3)
 if tap('Settings',2):
     shot('settings')
     if tap('Camera checker',2): shot('checker'); t=[n.get('text') for n in nodes() if 'Last photo' in (n.get('text') or '')]; print('REPORT',*(t or ['?'])); (OUT/'report.txt').write_text('\n'.join(t))
     tap('Back to camera')
-for f in pathlib.Path('ci/samples').glob('*.jpg'):
-    adb('push',str(f),f'/sdcard/Pictures/{f.name}'); sh(f'am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Pictures/{f.name}'); time.sleep(2)
-    i=re.search(r'_id=(\d+)',sh(f"content query --uri content://media/external/images/media --projection _id --where \"_display_name=\\'{f.name}\\'\""))
-    if not i: check(False,'sample photo found'); continue
+for name,mode in (('dim-coffee','Photo mode'),('person','Portrait mode')):
+    tap(mode,3); f=f'{name}.jpg'
+    adb('push',f'ci/samples/{f}',f'/sdcard/Pictures/{f}'); sh(f'am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Pictures/{f}'); time.sleep(3)
+    q=sh('content query --uri content://media/external/images/media --projection _id:_display_name')
+    i=re.search(r'_id=(\d+), _display_name='+re.escape(f),q)
+    if not i: check(False,f'{f} found'); print(q[-600:]); continue
     b=files(); sh(f'am start -a android.intent.action.SEND -t image/jpeg --grant-read-uri-permission --eu android.intent.extra.STREAM content://media/external/images/media/{i[1]} -n {PKG}/.MainActivity')
     t=time.time()
     while time.time()-t<60 and not files()-b: time.sleep(1)
-    check(len(files()-b)==1,'rescue: old photo improved and saved'); time.sleep(3); shot('rescue')
-    for n in files()-b: adb('pull','/sdcard/DCIM/Aniwa/'+n,str(OUT/'saved-rescue.jpg'))
+    check(len(files()-b)==1,f'rescue {name}: improved and saved'); time.sleep(4); shot('rescue-'+name)
+    for n in files()-b: adb('pull','/sdcard/DCIM/Aniwa/'+n,str(OUT/f'rescue-{name}.jpg'))
     sh('input keyevent 4'); time.sleep(1)
+tap('Photo mode',3)
 sh('input keyevent 3'); time.sleep(2); sh(f'am start -n {PKG}/.MainActivity'); time.sleep(5); photo('reopen')
 for _ in range(3): sh('input keyevent 3'); time.sleep(.6); sh(f'am start -n {PKG}/.MainActivity'); time.sleep(.6)
 time.sleep(5); check(alive(),'survives quick leaving and coming back')

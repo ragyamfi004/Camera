@@ -188,7 +188,7 @@ class MainActivity : Activity(), Cam.Listener, TextureView.SurfaceTextureListene
     private val hideEv = Runnable { evBar.visibility = View.GONE }
     private fun stayEv() { ui.removeCallbacks(hideEv); ui.postDelayed(hideEv, 3500) }
     private val hideTip = Runnable { tip.visibility = View.GONE }
-    private fun say(t: String, ms: Long = 2600) { tip.text = t; tip.visibility = View.VISIBLE; tip.announceForAccessibility(t); ui.removeCallbacks(hideTip); if (ms > 0) ui.postDelayed(hideTip, ms) }
+    private fun say(t: String, ms: Long = 2600, aloud: Boolean = true) { tip.text = t; tip.visibility = View.VISIBLE; if (aloud) tip.announceForAccessibility(t); ui.removeCallbacks(hideTip); if (ms > 0) ui.postDelayed(hideTip, ms) }
     private fun locked() = cam.busy || clearing || cam.recording || counting
     private fun spin() { val a = (when (upright) { 90 -> -90; 270 -> 90; else -> upright }).toFloat(); for (v in listOf(flash, timer, thumb)) v.animate().rotation(a).setDuration(200).start() }
 
@@ -362,7 +362,7 @@ class MainActivity : Activity(), Cam.Listener, TextureView.SurfaceTextureListene
             else { shutter.state = Shutter.State.RECORDING; shutter.contentDescription = "Stop recording"; videoStart = SystemClock.elapsedRealtime(); tick() }
         }
     }
-    private fun tick() { if (!cam.recording) return; val s = (SystemClock.elapsedRealtime() - videoStart) / 1000; say("%d:%02d".format(s / 60, s % 60), 0); ui.postDelayed({ tick() }, 500) }
+    private fun tick() { if (!cam.recording) return; val s = (SystemClock.elapsedRealtime() - videoStart) / 1000; say("%d:%02d".format(s / 60, s % 60), 0, false); ui.postDelayed({ tick() }, 500) }
     private fun dropVideo() { runCatching { videoFile?.close() }; videoUri?.let { runCatching { contentResolver.delete(it, null, null) } }; videoFile = null; videoUri = null }
     private fun keepVideo(ok: Boolean) {
         tip.visibility = View.GONE; shutter.state = Shutter.State.VIDEO; shutter.contentDescription = "Record video"
@@ -430,8 +430,8 @@ class MainActivity : Activity(), Cam.Listener, TextureView.SurfaceTextureListene
 
     private fun rescue(u: Uri) {
         if (locked()) return
-        clearing = true; shutter.state = Shutter.State.CLEARING; say("Rescuing your photo", 0); val lk = look
-        work.execute { val r = runCatching { dev.rescue(u, lk) }; ui.post { finished(r, true) } }
+        clearing = true; shutter.state = Shutter.State.CLEARING; say("Rescuing your photo", 0); val lk = look; val bl = if (mode == Mode.PORTRAIT) blur else 0f
+        work.execute { val r = runCatching { dev.rescue(u, lk, bl) }; ui.post { finished(r, true) } }
     }
 
     private fun incoming(i: Intent?) {
