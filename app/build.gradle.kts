@@ -1,3 +1,5 @@
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -24,7 +26,7 @@ android {
         if (signing.contains(".")) create("aniwa") {
             val file = layout.buildDirectory.file("signing/aniwa.keystore").get().asFile
             file.parentFile.mkdirs()
-            file.writeBytes(java.util.Base64.getDecoder().decode(signing.substringBefore(".")))
+            file.writeBytes(Base64.getDecoder().decode(signing.substringBefore(".")))
             storeFile = file; storeType = "PKCS12"; keyAlias = "aniwa"
             storePassword = signing.substringAfter("."); keyPassword = signing.substringAfter(".")
         }
