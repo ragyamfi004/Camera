@@ -4,3 +4,6 @@ build/
 local.properties
 __pycache__/
 out/
+*.keystore
+*.jks
+*KEEP PRIVATE*

@@ -10,16 +10,23 @@ android {
         applicationId = "com.aniwa.camera"
         minSdk = 29
         targetSdk = 34
-        versionCode = 2
-        versionName = "2.0"
+        versionCode = 3
+        versionName = "3.0"
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_static" } }
     }
     // One small file per kind of phone. x86_64 is only for the virtual test phone.
     splits { abi { isEnable = true; reset(); include("arm64-v8a", "x86_64"); isUniversalApk = false } }
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt") } }
+    // The real signing key is never in this repository. It comes from the ANIWA_SIGNING secret as
+    // "<keystore in base64>.<password>". Without it the app is signed with a throwaway debug key.
+    val signing = System.getenv("ANIWA_SIGNING")?.trim().orEmpty()
     signingConfigs {
-        create("test") {
-            storeFile = file("test.keystore"); storePassword = "aniwa-test"; keyAlias = "aniwa"; keyPassword = "aniwa-test"
+        if (signing.contains(".")) create("aniwa") {
+            val file = layout.buildDirectory.file("signing/aniwa.keystore").get().asFile
+            file.parentFile.mkdirs()
+            file.writeBytes(java.util.Base64.getDecoder().decode(signing.substringBefore(".")))
+            storeFile = file; storeType = "PKCS12"; keyAlias = "aniwa"
+            storePassword = signing.substringAfter("."); keyPassword = signing.substringAfter(".")
         }
     }
     buildTypes {
@@ -27,7 +34,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.getByName("test")
+            signingConfig = signingConfigs.findByName("aniwa") ?: signingConfigs.getByName("debug")
         }
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
