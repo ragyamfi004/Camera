@@ -1,0 +1,9 @@
+<resources>
+    <color name="ink">#0A0D0F</color>
+    <style name="Aniwa" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/ink</item>
+        <item name="android:statusBarColor">@color/ink</item>
+        <item name="android:navigationBarColor">@color/ink</item>
+        <item name="android:colorAccent">#8FE3EA</item>
+    </style>
+</resources>

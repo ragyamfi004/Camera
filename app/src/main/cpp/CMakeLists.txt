@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.22)
+project(aniwa CXX)
+set(CMAKE_CXX_STANDARD 17)
+add_library(aniwa SHARED engine.cpp jni.cpp)
+target_compile_options(aniwa PRIVATE -O3 -ffast-math -fvisibility=hidden)
+target_link_libraries(aniwa jnigraphics)
+target_link_options(aniwa PRIVATE -Wl,-z,max-page-size=16384)

@@ -1,0 +1,73 @@
+"""Uses Aniwa on a virtual phone the way a person would. Saves screenshots and the photos it makes."""
+import pathlib, re, subprocess, sys, time, xml.etree.ElementTree as ET
+PKG='com.aniwa.camera'; OUT=pathlib.Path('phone-test'); OUT.mkdir(exist_ok=True); bad=[]
+def adb(*a,ok=True):
+    r=subprocess.run(['adb',*a],capture_output=True,text=True,timeout=120,errors='replace')
+    if ok and r.returncode: print('adb',a,r.stdout,r.stderr)
+    return r.stdout
+sh=lambda c:adb('shell',c)
+def check(ok,m):
+    print(('PASSED: ' if ok else 'FAILED: ')+m,flush=True)
+    if not ok: bad.append(m)
+def nodes():
+    for _ in range(4):
+        sh('uiautomator dump /sdcard/u.xml'); x=adb('exec-out','cat','/sdcard/u.xml')
+        try: return list(ET.fromstring(x[x.index('<?xml'):]).iter('node'))
+        except Exception: time.sleep(1)
+    return []
+def find(t):
+    for n in nodes():
+        if t in (n.get('content-desc'),n.get('text')):
+            a=list(map(int,re.findall(r'\d+',n.get('bounds')))); return (a[0]+a[2])//2,(a[1]+a[3])//2
+def tap(t,wait=1.5):
+    p=find(t)
+    if not p: check(False,f'"{t}" is on screen'); shot('missing-'+re.sub(r'\W','',t)); return False
+    sh(f'input tap {p[0]} {p[1]}'); time.sleep(wait); return True
+def shot(n):
+    with open(OUT/f'{n}.png','wb') as f: subprocess.run(['adb','exec-out','screencap','-p'],stdout=f,timeout=60)
+def files(ext='jpg'): return set(x for x in sh('ls /sdcard/DCIM/Aniwa 2>/dev/null').split() if x.endswith(ext))
+def photo(name,secs=90):
+    before=files(); t=time.time()
+    if not tap('Take photo',1): return
+    if name=='photo': shot('taking')
+    while time.time()-t<secs and not files()-before: time.sleep(1)
+    new=files()-before; check(len(new)==1,f'{name}: one photo saved ({time.time()-t:.0f}s on the slow virtual phone)')
+    time.sleep(3)
+    for f in new: adb('pull',f'/sdcard/DCIM/Aniwa/{f}',str(OUT/f'saved-{name}.jpg'))
+alive=lambda:bool(sh(f'pidof {PKG}').strip())
+adb('install','-r','-g',str(next(pathlib.Path('apk').rglob('*x86_64*.apk')))); adb('logcat','-c')
+sh('settings put system screen_off_timeout 1800000'); sh(f'am start -W -n {PKG}/.MainActivity'); time.sleep(8); shot('home'); check(alive(),'app opens')
+photo('photo'); shot('after-photo')
+if tap('Last photo',2.5): shot('compare'); check(find('Before and after') is not None,'before/after opens'); tap('Back to camera')
+if tap('Vivid'): photo('vivid')
+tap('Clear')
+if tap('Night mode',3): shot('night'); photo('night',150)
+if tap('Portrait mode',3): shot('portrait'); photo('portrait',150); shot('portrait-after')
+if tap('Pro mode',3): shot('pro'); photo('pro')
+if tap('Photo mode',3): tap('Zoom 2'); photo('zoom'); tap('Zoom 1')
+if tap('Switch camera',5): shot('selfie'); photo('selfie'); tap('Switch camera',5)
+if tap('Video mode',4):
+    shot('video'); tap('Record video',5); shot('recording'); tap('Stop recording',4); check(len(files('mp4'))==1,'video saved')
+    for f in files('mp4'): adb('pull','/sdcard/DCIM/Aniwa/'+f,str(OUT/'saved-video.mp4'))
+tap('Photo mode',3)
+if tap('Settings',2):
+    shot('settings')
+    if tap('Camera checker',2): shot('checker'); t=[n.get('text') for n in nodes() if 'Last photo' in (n.get('text') or '')]; print('REPORT',*(t or ['?'])); (OUT/'report.txt').write_text('\n'.join(t))
+    tap('Back to camera')
+for f in pathlib.Path('ci/samples').glob('*.jpg'):
+    adb('push',str(f),f'/sdcard/Pictures/{f.name}'); sh(f'am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Pictures/{f.name}'); time.sleep(2)
+    i=re.search(r'_id=(\d+)',sh(f"content query --uri content://media/external/images/media --projection _id --where \"_display_name=\\'{f.name}\\'\""))
+    if not i: check(False,'sample photo found'); continue
+    b=files(); sh(f'am start -a android.intent.action.SEND -t image/jpeg --grant-read-uri-permission --eu android.intent.extra.STREAM content://media/external/images/media/{i[1]} -n {PKG}/.MainActivity')
+    t=time.time()
+    while time.time()-t<60 and not files()-b: time.sleep(1)
+    check(len(files()-b)==1,'rescue: old photo improved and saved'); time.sleep(3); shot('rescue')
+    for n in files()-b: adb('pull','/sdcard/DCIM/Aniwa/'+n,str(OUT/'saved-rescue.jpg'))
+    sh('input keyevent 4'); time.sleep(1)
+sh('input keyevent 3'); time.sleep(2); sh(f'am start -n {PKG}/.MainActivity'); time.sleep(5); photo('reopen')
+for _ in range(3): sh('input keyevent 3'); time.sleep(.6); sh(f'am start -n {PKG}/.MainActivity'); time.sleep(.6)
+time.sleep(5); check(alive(),'survives quick leaving and coming back')
+c=adb('logcat','-d','-b','crash'); check(PKG not in c,'no crashes'); print(c[-4000:] if PKG in c else '')
+print('MEMORY',[l.strip() for l in sh(f'dumpsys meminfo {PKG}').splitlines() if 'TOTAL' in l][:1])
+(OUT/'log.txt').write_text(adb('logcat','-d')[-400000:])
+print('RESULT',len(bad),'problems',bad); sys.exit(1 if bad else 0)
