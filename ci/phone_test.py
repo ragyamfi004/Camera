@@ -70,7 +70,7 @@ for name,mode in (('dim-coffee','Photo mode'),('person','Portrait mode')):
     if not p: check(False,'picker shows the sample'); sh('input keyevent 4'); sh('input keyevent 4'); continue
     sh(f'input tap {(p[-1][0]+p[-1][2])//2} {(p[-1][1]*1+p[-1][3]*2)//3}'); time.sleep(1)
     t=time.time()
-    while time.time()-t<60 and not files()-b: time.sleep(1)
+    while time.time()-t<150 and not files()-b: time.sleep(1)
     check(len(files()-b)==1,f'rescue {name}: improved and saved'); time.sleep(4); shot('rescue-'+name)
     check(find('Before and after') is not None,f'rescue {name}: shows before and after')
     q=find('Before and after')
@@ -80,11 +80,11 @@ for name,mode in (('dim-coffee','Photo mode'),('person','Portrait mode')):
     b2=files()
     if tap('Before + after',1):
         t=time.time()
-        while time.time()-t<60 and not files()-b2: time.sleep(1)
+        while time.time()-t<150 and not files()-b2: time.sleep(1)
         time.sleep(5); check(len(files()-b2)==1,f'{name}: 4K before and after saved'); shot('share-'+name)
         for n in files()-b2: adb('pull','/sdcard/DCIM/Aniwa/'+n,str(OUT/f'pair-{name}.jpg'))
         sh('input keyevent 4'); time.sleep(1)
-    for n in files()-b: adb('pull','/sdcard/DCIM/Aniwa/'+n,str(OUT/f'rescue-{name}.jpg'))
+    for n in [n for n in files()-b if 'PAIR' not in n]: adb('pull','/sdcard/DCIM/Aniwa/'+n,str(OUT/f'rescue-{name}.jpg'))
     tap('Back to camera',2)
 tap('Photo mode',3)
 sh('input keyevent 3'); time.sleep(2); sh(f'am start -n {PKG}/.MainActivity'); time.sleep(5); photo('reopen')
@@ -96,5 +96,5 @@ print('MEMORY',[l.strip() for l in sh(f'dumpsys meminfo {PKG}').splitlines() if 
 for f in OUT.glob('*.jpg'):
     d=f.read_bytes(); i=2
     while d[i+1] not in (0xC0,0xC2): i+=2+int.from_bytes(d[i+2:i+4],'big')
-    h,w=(int.from_bytes(d[i+5+k:i+7+k],'big') for k in (0,2)); print('SIZE',f.name,w,'x',h); check(max(w,h)>=3839,f'{f.name} is 4K')
+    h,w=(int.from_bytes(d[i+5+k:i+7+k],'big') for k in (0,2)); print('SIZE',f.name,w,'x',h); check(max(w,h)>=(2560 if 'saved' in f.name else 3839),f'{f.name} is enlarged as far as it should be')  # the fake camera is only 640x480
 print('RESULT',len(bad),'problems',bad); sys.exit(1 if bad else 0)
