@@ -27,10 +27,13 @@ def shot(n):
     with open(OUT/f'{n}.png','wb') as f: subprocess.run(['adb','exec-out','screencap','-p'],stdout=f,timeout=60)
 def files(ext='jpg'): return set(x for x in sh('ls /sdcard/DCIM/Aniwa 2>/dev/null').split() if x.endswith(ext))
 def photo(name,secs=90):
-    before=files(); t=time.time()
+    before=files(); t=time.time(); again=False
     if not tap('Take photo',1): return
     if name=='photo': shot('taking')
-    while time.time()-t<secs and not files()-before: time.sleep(1)
+    while time.time()-t<secs and not files()-before:
+        time.sleep(1)
+        if time.time()-t>35 and not again: # the virtual camera itself sometimes dies; Aniwa asks for the photo again
+            again=True; print('NOTE: second press for',name); tap('Take photo',1)
     new=files()-before; check(len(new)==1,f'{name}: one photo saved ({time.time()-t:.0f}s on the slow virtual phone)')
     time.sleep(3)
     for f in new: adb('pull',f'/sdcard/DCIM/Aniwa/{f}',str(OUT/f'saved-{name}.jpg'))
@@ -55,14 +58,16 @@ if tap('Settings',2):
     if tap('Camera checker',2): shot('checker'); t=[n.get('text') for n in nodes() if 'Last photo' in (n.get('text') or '')]; print('REPORT',*(t or ['?'])); (OUT/'report.txt').write_text('\n'.join(t))
     tap('Back to camera')
 for name,mode in (('dim-coffee','Photo mode'),('person','Portrait mode')):
-    tap(mode,3); f=f'{name}.jpg'
-    adb('push',f'ci/samples/{f}',f'/sdcard/Pictures/{f}'); sh(f'am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Pictures/{f}'); time.sleep(3)
+    tap(mode,3); f=f'{name}.jpg'; sh('rm -f /sdcard/Download/*.jpg')
+    adb('push',f'ci/samples/{f}',f'/sdcard/Download/{f}'); sh(f'am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/{f}'); time.sleep(3)
     b=files()
     if not tap('Rescue an old photo',5): continue
     shot('picker-'+name)
-    if not find(f): # not in "recent": open the side menu and look in Images
-        tap('Show roots',2); tap('Images',3); tap('Pictures',3); shot('picker2-'+name)
-    if not tap(f,1): sh('input keyevent 4'); continue
+    tap('Show roots',2); tap('Downloads',4); shot('picker2-'+name)
+    p=[list(map(int,re.findall(r'\d+',n.get('bounds')))) for n in nodes() if 'thumb' in (n.get('resource-id') or '')]
+    p=[q for q in p if q[2]-q[0]>40]
+    if not p: check(False,'picker shows the sample'); sh('input keyevent 4'); sh('input keyevent 4'); continue
+    sh(f'input tap {(p[-1][0]+p[-1][2])//2} {(p[-1][1]*1+p[-1][3]*2)//3}'); time.sleep(1)
     t=time.time()
     while time.time()-t<60 and not files()-b: time.sleep(1)
     check(len(files()-b)==1,f'rescue {name}: improved and saved'); time.sleep(4); shot('rescue-'+name)

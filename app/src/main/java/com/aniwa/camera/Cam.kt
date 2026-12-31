@@ -112,7 +112,7 @@ class Cam(private val ctx: Context, private val on: Listener) {
     private var texture: SurfaceTexture? = null
     private var preview: Surface? = null
     private var gen = 0
-    private var device: CameraDevice? = null
+    @Volatile private var device: CameraDevice? = null
     private var session: CameraCaptureSession? = null
     private var builder: CR.Builder? = null
     private var reader: ImageReader? = null
@@ -151,10 +151,19 @@ class Cam(private val ctx: Context, private val on: Listener) {
         try {
             mgr.openCamera(l.id, object : CameraDevice.StateCallback() {
                 override fun onOpened(d: CameraDevice) { if (g != gen) d.close() else { device = d; configure() } }
-                override fun onDisconnected(d: CameraDevice) { d.close(); if (g == gen) { device = null; session = null } }
-                override fun onError(d: CameraDevice, e: Int) { d.close(); if (g == gen) { device = null; session = null; tell("The camera stopped (error $e). Close other camera apps and open Aniwa again.") } }
+                override fun onDisconnected(d: CameraDevice) { d.close(); if (g == gen) { device = null; session = null; again("Another app took the camera. Come back to Aniwa when it is closed.") } }
+                override fun onError(d: CameraDevice, e: Int) { d.close(); if (g == gen) { device = null; session = null; again("The camera stopped (error $e). Close other camera apps and open Aniwa again.") } }
             }, bg)
-        } catch (e: Exception) { tell("The camera could not open: ${e.message}") }
+        } catch (e: Exception) { again("The camera could not open: ${e.message}") }
+    }
+
+    private var tries = 0
+    /** Cameras sometimes drop out. Open it again quietly a few times before bothering anyone. */
+    private fun again(message: String) {
+        if (texture == null) return
+        if (++tries > 4) { tries = 0; return tell(message) }
+        val g = gen
+        bg.postDelayed({ if (g == gen && texture != null) reopen() }, 500L * tries)
     }
 
     /** How this phone gives full-size photos. Starts with the best way and steps down if the phone refuses. */
@@ -169,6 +178,7 @@ class Cam(private val ctx: Context, private val on: Listener) {
             else -> yuv.firstOrNull { area(it) <= 8_500_000 }?.let { ImageFormat.YUV_420_888 to it } ?: (ImageFormat.JPEG to jpg)
         }
     }
+    private var refusals = 0; private var empty = 0 // only a repeated failure means the phone really can't do it
     private fun stepDown(l: Lens): Boolean { val s = step(l); if (s >= 2) return false; prefs.edit().putInt("step-${l.id}", s + 1).apply(); return true }
     private fun area(s: Size) = s.width * s.height
     private fun fourThree(s: Size) = abs(s.width * 3 - s.height * 4) < s.width / 20
@@ -193,7 +203,9 @@ class Cam(private val ctx: Context, private val on: Listener) {
             reader = r; outs += r.surface
         }
         open(d, outs, if (video) CameraDevice.TEMPLATE_RECORD else CameraDevice.TEMPLATE_PREVIEW) { ok ->
-            if (ok) ui.post { on.ready(l) } else if (!video && stepDown(l)) configure() else tell("This phone refused the camera settings. Open Settings, then Camera checker, and send me the report.")
+            if (ok) ui.post { on.ready(l) }
+            else if (refusals++ == 0) again("The camera did not start. Open Aniwa again.") // may be a passing hiccup
+            else if (!video && stepDown(l)) configure() else tell("This phone refused the camera settings. Open Settings, then Camera checker, and send me the report.")
         }
     }
 
@@ -434,7 +446,8 @@ class Cam(private val ctx: Context, private val on: Listener) {
             override fun onCaptureFailed(x: CameraCaptureSession, q: CR, f: CaptureFailure) { c.done.countDown() }
         }, bg)
         val perFrame = max(plan?.ns ?: 0L, if (fixed) dials.ns else 0L) / 1_000_000
-        c.done.await(6000 + n * (400 + perFrame), TimeUnit.MILLISECONDS)
+        val limit = SystemClock.elapsedRealtime() + 6000 + n * (400 + perFrame)
+        while (!c.done.await(200, TimeUnit.MILLISECONDS) && SystemClock.elapsedRealtime() < limit && device != null) Unit
         c.close(); collector = null
         val burst = SystemClock.elapsedRealtime() - t0
         ui.post { on.frame(-1, n) }
@@ -450,10 +463,13 @@ class Cam(private val ctx: Context, private val on: Listener) {
         }
         if (c.engine == 0L || Native.count(c.engine) == 0) {
             if (c.engine != 0L) Native.free(c.engine)
-            if (stepDown(l)) bg.post { configure() }
-            tell("The camera sent no picture. I have switched to another way of taking photos, so please try again.")
+            val repeated = ++empty >= 2 && device != null
+            if (repeated) { empty = 0; stepDown(l) }
+            bg.post { reopen() }
+            tell(if (repeated) "The camera sent no picture. I have switched to another way of taking photos, so please try again." else "The camera hiccuped. Please take that photo again.")
             return null
         }
+        empty = 0; refusals = 0; tries = 0
         val turn = (l.turn + (if (l.front) -upright else upright) + 360) % 360
         val ri = used[0]?.get(CaptureResult.SENSOR_SENSITIVITY); val rn = used[0]?.get(CaptureResult.SENSOR_EXPOSURE_TIME)
         val note = "${c.w}x${c.h} ${if (jpeg) "JPEG" else "YUV"}, burst ${c.got}/$n in ${burst} ms, $sharp, ISO ${ri ?: "?"}, 1/${rn?.let { if (it > 0) (1e9 / it).toInt() else 0 } ?: "?"} s, manual=${plan != null || fixed}, dim=$dim, night=$night"
