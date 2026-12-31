@@ -23,7 +23,8 @@ import kotlin.math.max
 import kotlin.math.sqrt
 
 enum class Look(val label: String, val warmth: Float, val contrast: Float, val colour: Float, val fade: Float, val mono: Float) {
-    CLEAR("Clear", 0f, 0f, 0f, 0f, 0f),
+    // From published reviews of the best phone cameras: true colour, a touch warm, deep contrast, open shadows, gentle sharpening
+    CLEAR("Clear", .10f, .22f, .04f, 0f, 0f),
     VIVID("Vivid", .05f, .35f, .30f, 0f, 0f),
     GOLDEN("Golden", .75f, .1f, .08f, 0f, 0f),
     COOL("Cool", -.6f, .15f, .02f, 0f, 0f),

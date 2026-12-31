@@ -776,6 +776,17 @@ void Engine::render(const Settings &s, uint8_t *rgba, int stride, int rotation, 
   for (int i = 0; i <= 1024; i++) lut[i] = curve(i / 1024.f);
   auto tone = [&](float v) { v = clampf(v, 0, 1) * 1024; int i = std::min(1023, (int)v); return lut[i] + (lut[i + 1] - lut[i]) * (v - i); };
 
+  // Take out part of a colour cast, judged from things that should be white or grey.
+  float castU = 0, castV = 0;
+  if (s.crystal > 0) {
+    double su = 0, sv = 0, n = 0; int64_t all = 0;
+    for (int y = 0; y < cu.h; y += 4) for (int x = 0; x < cu.w; x += 4) {
+      float l = hy.at(x, y) / 65280.f, u = cu.row(y)[x] / 65280.f - 128.f / 255, v = cv.row(y)[x] / 65280.f - 128.f / 255; all++;
+      if (l > .3f && l < .93f && u * u + v * v < .065f * .065f) { su += u; sv += v; n++; }
+    }
+    if (n > all * .04) { castU = clampf((float)(su / n) * .6f, -.025f, .025f) * s.crystal; castV = clampf((float)(sv / n) * .6f, -.025f, .025f) * s.crystal; }
+  }
+
   // 4. Put it together: light, detail, sharpness and colour in one pass.
   Plane<uint16_t> &hb = hy; // half-size blur for the wider detail band
   Placer pl{rgba, stride, W, H, rotation, mirror};
@@ -826,10 +837,11 @@ void Engine::render(const Settings &s, uint8_t *rgba, int stride, int rotation, 
         // Small wiggles are grain, big ones are detail: only detail is sharpened.
         float dk = s.crystal > 0 ? dark(L) * dark(L) : dark(L), n1 = sg * .8f * dk, n2 = sg * .6f * dk;
         d1 *= d1 * d1 / (d1 * d1 + n1 * n1); d2 *= d2 * d2 / (d2 * d2 + n2 * n2);
-        float add = fineAmt * d1 + wideAmt * d2;
         int xl = std::max(0, x - 1), xr = std::min(W - 1, x + 1);
         float mn = std::min({(float)r[1][x], (float)r[3][x], (float)r[2][xl], (float)r[2][xr], L, (float)r[1][xl], (float)r[3][xr], (float)r[1][xr], (float)r[3][xl]});
         float mx = std::max({(float)r[1][x], (float)r[3][x], (float)r[2][xl], (float)r[2][xr], L, (float)r[1][xl], (float)r[3][xr], (float)r[1][xr], (float)r[3][xl]});
+        float busy = s.crystal > 0 ? 1 / (1 + .5f * s.crystal * smooth(12, 70, (mx - mn) / kScale)) : 1; // strong edges need no more help
+        float add = (fineAmt * d1 + wideAmt * d2) * busy;
         float room = 2.5f + .10f * (mx - mn) / kScale; // no bright halos round edges
         float Ls = clampf(L / kScale + add, mn / kScale - room, mx / kScale + room) / 255.f;
         float base = clampf(ab[x], 0, 1), Y0 = L / 65280.f;
@@ -842,8 +854,10 @@ void Engine::render(const Settings &s, uint8_t *rgba, int stride, int rotation, 
         float fcx = (x + .5f) * .5f - .5f; int cx0 = clampi((int)std::floor(fcx), 0, cu.w - 1), cx1 = std::min(cx0 + 1, cu.w - 1); float ctx = clampf(fcx - cx0, 0, 1);
         float u = ((u0[cx0] * (1 - ctx) + u0[cx1] * ctx) * (1 - cty) + (u1[cx0] * (1 - ctx) + u1[cx1] * ctx) * cty) / 65280.f - 128.f / 255;
         float v = ((w0[cx0] * (1 - ctx) + w0[cx1] * ctx) * (1 - cty) + (w1[cx0] * (1 - ctx) + w1[cx1] * ctx) * cty) / 65280.f - 128.f / 255;
+        u -= castU * std::min(1.f, Y0 * 2.5f); v -= castV * std::min(1.f, Y0 * 2.5f);
         float ratio = clampf(out / std::max(Y0, .02f), .5f, 2.6f), cm = std::sqrt(u * u + v * v);
         float skin = (v > .02f && u < .01f) ? 1 - smooth(.35f, 1.1f, std::fabs(v / (std::fabs(u) + .02f) - 1.35f)) : 0; // skin stays natural
+        if (s.crystal > 0 && out > .72f) out -= skin * s.crystal * .35f * (out - .72f); // no shiny, burnt faces
         float vib = 1 + (sat - 1) * (1 - smooth(.10f, .32f, cm)) * (sat > 1 ? 1 - .6f * skin : 1);
         float k = std::pow(ratio, .7f) * vib * (1 - s.mono) / (1 - vl);
         k *= smooth(-.02f, .07f, out); // no colour grain in black
